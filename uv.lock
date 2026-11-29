@@ -127,6 +127,7 @@ dependencies = [
     { name = "mujoco" },
     { name = "numpy" },
     { name = "onnxruntime" },
+    { name = "opencv-python" },
     { name = "pillow" },
 ]
 
@@ -136,15 +137,13 @@ dev = [
     { name = "prek" },
     { name = "pytest" },
 ]
-exercise = [
-    { name = "opencv-python" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "mujoco", specifier = "==3.10.0" },
     { name = "numpy", specifier = "==2.4.1" },
     { name = "onnxruntime", specifier = "==1.24.4" },
+    { name = "opencv-python", specifier = "==5.1.0.95" },
     { name = "pillow", specifier = ">=12.3.0" },
 ]
 
@@ -154,7 +153,6 @@ dev = [
     { name = "prek", specifier = ">=0.5.10" },
     { name = "pytest", specifier = ">=9.1.1" },
 ]
-exercise = [{ name = "opencv-python", specifier = "==5.1.0.95" }]
 
 [[package]]
 name = "mpmath"
