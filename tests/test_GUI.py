@@ -1,7 +1,8 @@
 """The fetch_ball GUI module shows images the way student code would call it.
 
-OpenCV is not installed in CI (it lives in the optional `exercise` group), and
-CI has no display, so these tests replace cv2 with a fake that records calls.
+CI has no display, so these tests replace cv2 with a fake that records calls
+instead of opening a window. One test uses the real OpenCV, without a window,
+to check that the installed version works with our numpy.
 """
 
 import importlib
@@ -124,5 +125,21 @@ def test_showImage_no_opencv(GUI, monkeypatch):
     # monkeypatch cv2 to None to force ImportError
     monkeypatch.setitem(sys.modules, "cv2", None)
 
-    with pytest.raises(SystemExit, match="uv sync --group exercise"):
+    with pytest.raises(SystemExit, match="GUI.showImage needs OpenCV: run uv sync"):
         GUI.showImage(np.zeros((2, 2, 3), dtype=np.uint8))
+
+
+def test_real_opencv_works_with_our_numpy():
+    """Check the installed OpenCV imports and processes a frame.
+
+    This test catches an OpenCV release that does not work
+    with the pinned numpy (which the fake cv2 above cannot check).
+    """
+    cv2 = pytest.importorskip("cv2")
+    bgr = np.zeros((360, 640, 3), dtype=np.uint8)
+    bgr[..., 2] = 255  # pure red, in BGR order
+
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+
+    assert hsv.shape == bgr.shape
+    assert hsv[0, 0].tolist() == [0, 255, 255]  # hue 0 (red), full saturation and value

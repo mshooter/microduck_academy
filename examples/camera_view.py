@@ -3,8 +3,6 @@
 It connects to the duck server, then loops over CameraDuck.getImage() → GUI.showImage()
 for a few seconds, while walking forward.
 
-Needs OpenCV: uv sync --group exercise
-
 Start duckd_sim.py first, then:
     uv run python examples/camera_view.py
 

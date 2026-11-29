@@ -3,10 +3,6 @@
 The window is an OpenCV window on the client. When this exercise moves to
 the Academy repo, this module becomes the web GUI, and student code stays the same.
 
-The exercise needs OpenCV, which lives in the `exercise` dependency group:
-`uv sync --group exercise`. (Use opencv-python, not opencv-python-headless,
-which cannot open windows.)
-
 On macOS, OpenCV windows only work from the main thread, which is where the
 student's loop runs.
 """
@@ -20,9 +16,7 @@ def _require_cv2():
     try:
         import cv2
     except ImportError:
-        raise SystemExit(
-            "GUI.showImage needs OpenCV: uv sync --group exercise"
-        ) from None
+        raise SystemExit("GUI.showImage needs OpenCV: run uv sync") from None
     return cv2
 
 

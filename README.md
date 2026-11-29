@@ -45,12 +45,9 @@ The server speaks [`docs/api.md`](docs/api.md): the real robot's `robot.*` inten
 socket, one JSON-RPC object per line, plus `sim.frame`, `sim.reset` and `sim.spawnBall`.
 `tests/test_contract.py` runs the demo against it.
 
-To see the duck's head camera in an OpenCV window, install the optional `exercise` group
-(which includes OpenCV), then run the camera example against the server. Note that running a plain `uv sync` later would remove
-OpenCV from the virtual environment. If you want to maintain it over syncs, keep the `--group exercise` flag.
+To see the duck's head camera in an OpenCV window, run the camera example against the server:
 
 ```bash
-uv sync --group exercise
 uv run python examples/camera_view.py                    # terminal 2: walk 5 s showing the camera, print the frame rate
 ```
 
@@ -72,7 +69,7 @@ then `duckd_sim.py`. Each file starts with a docstring saying what it is for.
 | `src/microduck_academy/vendor/infer_policy.py` | Pollen's policy loop, copied unmodified (see `NOTICE`). Never edit; override in code |
 | `src/microduck_academy/hal_interfaces/client.py` | The connection to the server, standard library only. What the `hal_interfaces` classes sit on |
 | `examples/demo.py` | Walks the duck for a few seconds through `MotorsDuck` and `OdometryDuck` |
-| `examples/camera_view.py` | Shows the head camera in an OpenCV window through `GUI.showImage`, and prints the frame rate. Needs `uv sync --group exercise` |
+| `examples/camera_view.py` | Shows the head camera in an OpenCV window through `GUI.showImage`, and prints the frame rate |
 | `assets/microduck/`, `assets/policies/` | The robot model and the nine ONNX policies, copied unmodified from Pollen (see `NOTICE`) |
 | `tests/test_assets.py` | The vendored files are complete and have the shapes the code relies on |
 | `tests/test_smoke.py` | The policies walk in our loop and the camera renders |
