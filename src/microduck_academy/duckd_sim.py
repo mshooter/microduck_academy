@@ -11,8 +11,9 @@ PolicyInference:
 
     robot.move       -> set_vel_cmd, guarded by a Deadman that zeroes it MOVE_EXPIRY s after the last move
     robot.stop       -> set_vel_cmd(0, 0, 0)
-    robot.head       -> head_offset, a command the policy follows (offsets from its default head pose)
-    robot.look       -> head_offset from a geometric approximation with measured signs
+    robot.head       -> head_offset, a command the policy follows (offsets from its default head pose),
+                        guarded by a second Deadman that zeroes it HEAD_EXPIRY s after the last head
+    robot.look       -> head_offset from a geometric approximation with measured signs; does not expire
     robot.do         -> trigger_ground_pick / trigger_behavior / toggle_sit
     robot.subscribe  -> streaming is done by rpc.py; the frame comes from DuckSim.state()
     sim.frame        -> render_frame (needs an OpenGL context; EGL/GLX/CGL)
@@ -31,7 +32,8 @@ Threads, and the one lock they share:
       state()   trunk pose, joints, gravity, deadman -> one robot.state frame
       frame     copies MjData under the lock, then renders the copy outside it
       tick()    control thread, 50 Hz real time:
-                  1. deadman.check(t): zero the velocity if the last move is older than MOVE_EXPIRY
+                  1. deadman.check(t): zero the velocity if the last move is older than MOVE_EXPIRY,
+                     head_deadman.check(t): zero the head if the last head is older than HEAD_EXPIRY
                   2. smoke.control_tick(policy): observation -> ONNX -> data.ctrl
                   3. smoke.step_physics(): 4 x mj_step
       --viewer  main thread, view.sync() under the same lock
@@ -74,6 +76,7 @@ API_VERSION = 16  # duck-ipc-proto lib.rs, commit 590b986
 DEFAULT_SOCKET = "/tmp/duckd.sock"
 CONTROL_HZ = 1.0 / smoke.CONTROL_DT
 MOVE_EXPIRY = 0.5  # s of sim time without a robot.move before the velocity is zeroed. Real value unknown.
+HEAD_EXPIRY = 0.5  # s of sim time without a robot.head before the head goes back to default. Real value unknown.
 HEAD_FIELDS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
 HEAD_LIMIT = 1.4  # rad, PolicyInference.head_max for the new-command policies
 BALL_RADIUS = 0.035  # m, from assets/microduck/ball.xml
@@ -114,10 +117,12 @@ class Deadman:
     """The rule for continuous intents: a robot.move is honoured for MOVE_EXPIRY seconds of sim time,
     then the velocity is zeroed until the next one. `requested` is what the client last sent,
     `applied()` is what the policy is being given right now; robot.state reports both.
+    The same rule guards robot.head, with `expiry=HEAD_EXPIRY` and four values instead of three.
     """
 
-    def __init__(self) -> None:
-        self.requested = [0.0, 0.0, 0.0]
+    def __init__(self, expiry: float = MOVE_EXPIRY, size: int = 3) -> None:
+        self.expiry = expiry
+        self.requested = [0.0] * size
         self.armed_at: float | None = None
         self.expired = False
 
@@ -128,13 +133,18 @@ class Deadman:
 
     def check(self, now: float) -> bool:
         """True exactly once, on the tick the move expires."""
-        if self.armed_at is None or self.expired or now - self.armed_at <= MOVE_EXPIRY:
+        if self.armed_at is None or self.expired or now - self.armed_at <= self.expiry:
             return False
         self.expired = True
         return True
 
+    def disarm(self) -> None:
+        """Forget the pending expiry, so the current command is held (robot.look, a discrete intent)."""
+        self.armed_at = None
+        self.expired = False
+
     def applied(self) -> list[float]:
-        return [0.0, 0.0, 0.0] if self.expired else list(self.requested)
+        return [0.0] * len(self.requested) if self.expired else list(self.requested)
 
     def limited_by(self) -> list[str]:
         return ["expired"] if self.expired and any(self.requested) else []
@@ -163,6 +173,7 @@ class DuckSim:
         ]
         self.head_slots = [self.joint_names.index(name) for name in HEAD_FIELDS]
         self.deadman = Deadman()
+        self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
         self._frame_data = mujoco.MjData(self.model)
         self._frame_lock = threading.Lock()
         self.loop_hz = 0.0
@@ -174,14 +185,18 @@ class DuckSim:
         with self.lock:
             self._end_any_skill()
             smoke.reset_pose(self.model, self.data, self.policy)
-            self.policy.head_offset[:] = 0.0
+            # Through _set_head, not just the array, or the policy keeps the old head command.
+            self._set_head([0.0] * len(HEAD_FIELDS))
             self.deadman = Deadman()
+            self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
 
     def tick(self) -> None:
         """One 50 Hz step: deadman, policy, physics."""
         with self.lock:
             if self.deadman.check(self.data.time):
                 self.policy.set_vel_cmd(0.0, 0.0, 0.0)
+            if self.head_deadman.check(self.data.time):
+                self._set_head([0.0] * len(HEAD_FIELDS))
             smoke.control_tick(self.policy)
             smoke.step_physics(self.model, self.data)
 
@@ -326,6 +341,7 @@ class DuckSim:
         p = _params(params, set(HEAD_FIELDS))
         head = [_clip(float(p.get(k, 0.0)), HEAD_LIMIT) for k in HEAD_FIELDS]
         with self.lock:
+            self.head_deadman.arm(head, self.data.time)
             self._set_head(head)
 
     def _look(self, params: Any) -> Params:
@@ -344,6 +360,7 @@ class DuckSim:
             "head_roll": 0.0,
         }
         with self.lock:
+            self.head_deadman.disarm()  # a look persists; an earlier robot.head must not undo it
             self._set_head([head[k] for k in HEAD_FIELDS])
         return {
             "head": head,
