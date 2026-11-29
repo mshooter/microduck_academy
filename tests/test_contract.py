@@ -118,10 +118,12 @@ def test_sim_frame_is_a_640x360_jpeg_when_gl_is_available(duck):
     assert base64.b64decode(reply["data"])[:2] == b"\xff\xd8", "JPEG magic bytes"
 
 
-def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
-    duck, server, monkeypatch
-):
-    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state."""
+def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
+    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state.
+
+    Uses its own DuckSim with a fake renderer, so it runs without OpenGL (CI) too. Calls
+    frame_jpeg directly: the socket adds nothing to what is tested here.
+    """
     import threading
 
     import numpy as np
@@ -129,21 +131,26 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
 
     lock_free_during_render = []
 
-    def fake_render(model, data, *args, **kwargs):
-        def probe():  # another thread, like the control loop
-            got = server.sim.lock.acquire(timeout=0.5)
+    def fake_render_one_frame(self, renderer, data):
+        def probe():  # another thread that will ask for the lock
+            got = self.lock.acquire(timeout=0.5)
             lock_free_during_render.append(got)
             if got:
-                server.sim.lock.release()
+                self.lock.release()
 
         t = threading.Thread(target=probe)
+
         t.start()
         t.join()
         return np.zeros((sim_setup.FRAME_H, sim_setup.FRAME_W, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(sim_setup, "render_frame", fake_render)
-    reply = duck.call("sim.frame")
-    assert (reply["width"], reply["height"]) == (640, 360)
+    monkeypatch.setattr(duckd_sim.DuckSim, "_make_renderer", lambda self: object())
+    monkeypatch.setattr(duckd_sim.DuckSim, "_render_one_frame", fake_render_one_frame)
+
+    sim = duckd_sim.DuckSim()
+    jpeg = sim.frame_jpeg()
+
+    assert jpeg[:2] == b"\xff\xd8", "JPEG magic bytes"
     assert lock_free_during_render == [
         True
     ], "the control loop could not take the lock during a render"

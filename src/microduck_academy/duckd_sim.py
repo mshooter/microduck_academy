@@ -15,7 +15,7 @@ PolicyInference:
     robot.look       -> head_offset from a geometric approximation with measured signs
     robot.do         -> trigger_ground_pick / trigger_behavior / toggle_sit
     robot.subscribe  -> streaming is done by rpc.py; the frame comes from DuckSim.state()
-    sim.frame        -> render_frame (needs an OpenGL context; EGL/GLX/CGL)
+    sim.frame        -> frame_jpeg puts a request, which _render_loop renders with a long-lived mujoco.Renderer
     sim.reset        -> reset_pose
     sim.spawnBall    -> move the ball's free joint
 
@@ -26,15 +26,19 @@ Threads, and the one lock they share:
                                     │                 handler.handle(method, params), reply if it had an id
                                     └─ per subscribed client: stream thread, handler.state() every 1/hz
 
-    DuckSim (handler)  ─── everything below holds self.lock ───
-      handle()  METHODS table -> pokes PolicyInference (set_vel_cmd, head_offset, trigger_*)
-      state()   trunk pose, joints, gravity, deadman -> one robot.state frame
-      frame     copies MjData under the lock, then renders the copy outside it
+    DuckSim (handler)  ─── everything below takes self.lock, except frame_jpeg ───
+      handle()  METHODS table -> pokes PolicyInference (set_vel_cmd, head_offset, trigger_*).
+      state()   trunk pose, joints, gravity, deadman -> one robot.state frame.
+      frame_jpeg()  asks the render thread for a frame, waits up to 5 s; takes no lock itself
+      _render_loop  render thread, started in __init__, the only thread that touches GL:
+                  owns the one Renderer (made on the first request; render_warm_up() sends
+                  a request at server start). One request at a time: copies MjData under
+                  the lock (microseconds), then renders the copy outside it
       tick()    control thread, 50 Hz real time:
                   1. deadman.check(t): zero the velocity if the last move is older than MOVE_EXPIRY
                   2. sim_setup.control_tick(policy): observation -> ONNX -> data.ctrl
-                  3. sim_setup.step_physics(): 4 x mj_step
-      --viewer  main thread, view.sync() under the same lock
+                  3. sim_setup.step_physics(): 4 x mj_step.
+      --viewer  main thread, view.sync() under the same lock.
 
 To add a method: write a `_name(self, p)` method on DuckSim that returns the
 result (or raises RpcError), add it to DuckSim.METHODS, add a section to
@@ -52,12 +56,14 @@ import io
 import logging
 import math
 import os
+import queue
 import sys
 import threading
 import time
 from typing import Any, Callable
 
 import mujoco
+import numpy as np
 
 from microduck_academy import sim_setup
 from microduck_academy.rpc import (
@@ -151,6 +157,7 @@ class DuckSim:
         self.cam = mujoco.mj_name2id(
             self.model, mujoco.mjtObj.mjOBJ_CAMERA, sim_setup.CAMERA
         )
+
         # Joint names in actuator order, which is also the order of the policy's qpos indices,
         # so the head's slots are looked up by name rather than assumed.
         self.joint_names = [
@@ -163,8 +170,14 @@ class DuckSim:
         ]
         self.head_slots = [self.joint_names.index(name) for name in HEAD_FIELDS]
         self.deadman = Deadman()
+
         self._frame_data = mujoco.MjData(self.model)
-        self._frame_lock = threading.Lock()
+        self._render_requests = queue.Queue()
+        self._render_thread = threading.Thread(
+            target=self._render_loop, name="render", daemon=True
+        )
+        self._render_thread.start()
+
         self.loop_hz = 0.0
         self.missed = 0
         self.reset()
@@ -275,22 +288,86 @@ class DuckSim:
                 },
             }
 
+    # -- rendering ----------------------------------------
+
+    def render_warm_up(self) -> None:
+        """Warm up frame rendering.
+
+        Ask for one frame and drop it, so the slow Renderer creation (~0.5 s) happens at
+        server start rather than on a student's first getImage(). Without GL it logs the
+        warning once, here.
+        """
+        self._render_requests.put(queue.Queue(maxsize=1))
+
+    def _make_renderer(self) -> mujoco.Renderer:
+        """Create the one Renderer.
+
+        We define a method so tests can swap in a fake (no GL needed).
+        """
+        return mujoco.Renderer(self.model, sim_setup.FRAME_H, sim_setup.FRAME_W)
+
+    def _render_one_frame(self, renderer, data) -> np.ndarray:
+        """Render one frame from a snapshot."""
+        renderer.update_scene(data, camera=sim_setup.CAMERA)
+        return renderer.render().copy()
+
+    def _render_loop(self) -> None:
+        """Serve render requests one at a time, for the life of the server.
+
+        The only thread that touches GL: it owns the one Renderer. Each request is a one-slot queue.
+        The reply is an RGB array, or the exception that stopped the render.
+        """
+        renderer = None
+        gl_error = None
+        while True:
+            reply = self._render_requests.get()
+
+            if gl_error is not None:
+                reply.put(gl_error)
+                continue
+
+            if renderer is None:
+                try:
+                    renderer = self._make_renderer()
+                except Exception as e:
+                    gl_error = e
+                    log.warning("no OpenGL context, sim.frame will fail: %s", e)
+                    reply.put(e)
+                    continue
+
+            try:
+                # copy live state into snapshot
+                with self.lock:
+                    mujoco.mj_copyData(self._frame_data, self.model, self.data)
+                rendered_frame = self._render_one_frame(renderer, self._frame_data)
+                reply.put(rendered_frame)
+            except Exception as e:  # a one-off render failure: report it, try again
+                reply.put(e)
+
     def frame_jpeg(self) -> bytes:
-        """Render the head camera from a snapshot. The sim lock is held only to copy the state
-        (microseconds), not while rendering and encoding, so a slow frame never stalls the 50 Hz
-        loop. `_frame_lock` keeps two clients from rendering into the same snapshot at once.
+        """Head camera as JPEG bytes.
+
+        Asks the render thread for a frame and waits for it (up to 5 s). The render thread holds
+        the sim lock only to copy the state, not while rendering, so a slow frame never stalls
+        the 50 Hz loop.
         """
         from PIL import Image
 
-        with self._frame_lock:
-            with self.lock:
-                mujoco.mj_copyData(self._frame_data, self.model, self.data)
-            try:
-                rgb = sim_setup.render_frame(self.model, self._frame_data)
-            except Exception as e:  # no OpenGL context (CI, a bare server)
-                raise RpcError(
-                    INTERNAL_ERROR, f"cannot render: {type(e).__name__}: {e}"
-                ) from None
+        # Ask render thread for a frame
+        reply = queue.Queue(maxsize=1)
+        self._render_requests.put(reply)
+        try:
+            rgb = reply.get(timeout=5.0)
+        except queue.Empty:
+            raise RpcError(INTERNAL_ERROR, "render timed out after 5 s") from None
+
+        # Handle exception from reply
+        if isinstance(rgb, Exception):
+            raise RpcError(
+                INTERNAL_ERROR, f"cannot render: {type(rgb).__name__}: {rgb}"
+            )
+
+        # jpeg encoding
         buf = io.BytesIO()
         Image.fromarray(rgb).save(buf, format="JPEG", quality=85)
         return buf.getvalue()
@@ -440,6 +517,8 @@ class DuckServer:
         )
         self._thread.start()
         self.rpc.start()
+
+        self.sim.render_warm_up()
         return self
 
     def close(self) -> None:
