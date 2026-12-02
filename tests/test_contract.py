@@ -206,6 +206,47 @@ def test_move_expires_without_resend(duck, wait_sim_seconds):
     assert state["move"]["limited_by"] == ["expired"]
 
 
+def head_offset(sim) -> list[float]:
+    """The head command the policy is following right now, in HEAD_FIELDS order."""
+    with sim.lock:
+        return [round(float(v), 4) for v in sim.policy.head_offset]
+
+
+HEAD_DOWN = {"neck_pitch": 0.0, "head_pitch": 0.4, "head_yaw": 0.0, "head_roll": 0.0}
+
+
+def test_head_expires_without_resend(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    level = wait_sim_seconds(duck, 0.5)["head"][1]  # head_pitch, standing
+    duck.notify("robot.head", HEAD_DOWN)
+    held = wait_sim_seconds(duck, 0.3)["head"][1]
+    assert head_offset(server.sim) == [0.0, 0.4, 0.0, 0.0]
+    state = wait_sim_seconds(duck, duckd_sim.HEAD_EXPIRY + 0.7)
+    assert head_offset(server.sim) == [0.0, 0.0, 0.0, 0.0]
+    assert abs(state["head"][1] - level) < abs(
+        held - level
+    ), f"head_pitch {level:.2f} -> {held:.2f} -> {state['head'][1]:.2f}, expected back towards level"
+
+
+def test_head_holds_while_resent(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    t0 = duck.wait_for_state()["t"]
+    while duck.state()["t"] - t0 < duckd_sim.HEAD_EXPIRY * 3:
+        duck.notify("robot.head", HEAD_DOWN)
+        wait_sim_seconds(duck, 0.05)
+    assert head_offset(server.sim) == [0.0, 0.4, 0.0, 0.0]
+
+
+def test_look_does_not_expire_and_cancels_head_expiry(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    duck.notify("robot.head", {"head_yaw": 0.3})
+    look = duck.call("robot.look", {"x": 0.3, "y": 0.0, "z": -0.12})
+    wanted = [look["head"][k] for k in duckd_sim.HEAD_FIELDS]
+    assert any(wanted)
+    wait_sim_seconds(duck, duckd_sim.HEAD_EXPIRY + 0.5)
+    assert head_offset(server.sim) == wanted
+
+
 def camera_look_z(sim) -> float:
     """z of the camera's look direction in the world: 0 level, negative is down."""
     with sim.lock:
