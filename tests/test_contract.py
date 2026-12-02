@@ -109,6 +109,7 @@ def test_unknown_method_and_bad_params_fail_loudly(duck):
         duck.call("robot.move", {"vx": 0.3, "speed": 1})
 
 
+@pytest.mark.gl
 def test_sim_frame_is_a_640x360_jpeg(duck):
     # 10 s, like CameraDuck.getImage: the first frame waits for the renderer to be created.
     reply = duck.call("sim.frame", timeout=10.0)

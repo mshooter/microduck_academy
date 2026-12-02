@@ -26,6 +26,7 @@ def test_duck_stays_upright(walked):
     assert walked["upright"]
 
 
+@pytest.mark.gl
 def test_head_camera_renders_forward_and_upright():
     with contextlib.redirect_stdout(io.StringIO()):
         model = sim_setup.load_model()

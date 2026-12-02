@@ -75,6 +75,7 @@ def test_import_connects_and_state_streams(fresh):
     assert fresh.getPolicy() in {"walk", "stand", "sit"}
 
 
+@pytest.mark.gl
 def test_get_image_is_bgr_640x360(fresh):
     image = fresh.getImage()
     assert image.shape == (360, 640, 3)
