@@ -4,7 +4,7 @@
     uv run python -m microduck_academy.duckd_sim --viewer        # plus a MuJoCo window (macOS: mjpython)
     uv run python examples/demo.py                               # in another terminal
 
-The simulation is the smoke test's loop (load_model, build_policy, control_tick,
+The simulation is sim_setup.py's loop (load_model, build_policy, control_tick,
 step_physics) run at 50 Hz in a thread, wrapped in a lock. Socket handling is
 in rpc.py. This file is the mapping between the protocol and Pollen's
 PolicyInference:
@@ -32,8 +32,8 @@ Threads, and the one lock they share:
       frame     copies MjData under the lock, then renders the copy outside it
       tick()    control thread, 50 Hz real time:
                   1. deadman.check(t): zero the velocity if the last move is older than MOVE_EXPIRY
-                  2. smoke.control_tick(policy): observation -> ONNX -> data.ctrl
-                  3. smoke.step_physics(): 4 x mj_step
+                  2. sim_setup.control_tick(policy): observation -> ONNX -> data.ctrl
+                  3. sim_setup.step_physics(): 4 x mj_step
       --viewer  main thread, view.sync() under the same lock
 
 To add a method: write a `_name(self, p)` method on DuckSim that returns the
@@ -59,7 +59,7 @@ from typing import Any, Callable
 
 import mujoco
 
-from microduck_academy import smoke
+from microduck_academy import sim_setup
 from microduck_academy.rpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -72,7 +72,7 @@ log = logging.getLogger("duckd")
 
 API_VERSION = 16  # duck-ipc-proto lib.rs, commit 590b986
 DEFAULT_SOCKET = "/tmp/duckd.sock"
-CONTROL_HZ = 1.0 / smoke.CONTROL_DT
+CONTROL_HZ = 1.0 / sim_setup.CONTROL_DT
 MOVE_EXPIRY = 0.5  # s of sim time without a robot.move before the velocity is zeroed. Real value unknown.
 HEAD_FIELDS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
 HEAD_LIMIT = 1.4  # rad, PolicyInference.head_max for the new-command policies
@@ -145,11 +145,11 @@ class DuckSim:
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        self.model = smoke.load_model()
+        self.model = sim_setup.load_model()
         self.data = mujoco.MjData(self.model)
-        self.policy = smoke.build_policy(self.model, self.data)
+        self.policy = sim_setup.build_policy(self.model, self.data)
         self.cam = mujoco.mj_name2id(
-            self.model, mujoco.mjtObj.mjOBJ_CAMERA, smoke.CAMERA
+            self.model, mujoco.mjtObj.mjOBJ_CAMERA, sim_setup.CAMERA
         )
         # Joint names in actuator order, which is also the order of the policy's qpos indices,
         # so the head's slots are looked up by name rather than assumed.
@@ -173,7 +173,7 @@ class DuckSim:
     def reset(self) -> None:
         with self.lock:
             self._end_any_skill()
-            smoke.reset_pose(self.model, self.data, self.policy)
+            sim_setup.reset_pose(self.model, self.data, self.policy)
             self.policy.head_offset[:] = 0.0
             self.deadman = Deadman()
 
@@ -182,12 +182,12 @@ class DuckSim:
         with self.lock:
             if self.deadman.check(self.data.time):
                 self.policy.set_vel_cmd(0.0, 0.0, 0.0)
-            smoke.control_tick(self.policy)
-            smoke.step_physics(self.model, self.data)
+            sim_setup.control_tick(self.policy)
+            sim_setup.step_physics(self.model, self.data)
 
     def run_forever(self, stop: threading.Event, realtime: bool = True) -> None:
         """Tick until `stop` is set, pacing to real time and counting the ticks that overran."""
-        period = smoke.CONTROL_DT
+        period = sim_setup.CONTROL_DT
         window_start, window_ticks = time.monotonic(), 0
         next_tick = time.monotonic()
         while not stop.is_set():
@@ -247,7 +247,7 @@ class DuckSim:
     def state(self) -> dict[str, Any]:
         """One robot.state frame, the shape in docs/api.md section 2."""
         with self.lock:
-            x, y, z, yaw = smoke.trunk_pose(self.policy)
+            x, y, z, yaw = sim_setup.trunk_pose(self.policy)
             q = self.data.qpos[self.policy.joint_qpos_indices]
             gravity = self.policy.get_projected_gravity()
             move: dict[str, Any] = {
@@ -262,7 +262,7 @@ class DuckSim:
                 "head": [round(float(q[i]), 4) for i in self.head_slots],
                 "policy": self._policy_name(),
                 "safety": {
-                    "fallen": bool(z < smoke.FALL_Z),
+                    "fallen": bool(z < sim_setup.FALL_Z),
                     "limp": False,
                     "gravity": [round(float(g), 3) for g in gravity],
                 },
@@ -286,7 +286,7 @@ class DuckSim:
             with self.lock:
                 mujoco.mj_copyData(self._frame_data, self.model, self.data)
             try:
-                rgb = smoke.render_frame(self.model, self._frame_data)
+                rgb = sim_setup.render_frame(self.model, self._frame_data)
             except Exception as e:  # no OpenGL context (CI, a bare server)
                 raise RpcError(
                     INTERNAL_ERROR, f"cannot render: {type(e).__name__}: {e}"
@@ -370,14 +370,14 @@ class DuckSim:
 
     def _subscribe(self, params: Any) -> Params:
         _params(params, {"hz"})  # the stream itself is started by rpc.py
-        loaded = {key: file for file, key in smoke.POLICY_ROLES.values()}
+        loaded = {key: file for file, key in sim_setup.POLICY_ROLES.values()}
         return {"accepted": True, **loaded}
 
     def _frame(self, params: Any) -> Params:
         _params(params, set())
         return {
-            "width": smoke.FRAME_W,
-            "height": smoke.FRAME_H,
+            "width": sim_setup.FRAME_W,
+            "height": sim_setup.FRAME_H,
             "format": "jpeg",
             "data": base64.b64encode(self.frame_jpeg()).decode("ascii"),
         }
@@ -499,7 +499,7 @@ def main() -> None:
                     while view.is_running():
                         with duck.sim.lock:
                             view.sync()
-                        time.sleep(smoke.CONTROL_DT)
+                        time.sleep(sim_setup.CONTROL_DT)
             else:
                 while True:
                     time.sleep(1.0)

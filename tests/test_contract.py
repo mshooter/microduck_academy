@@ -125,7 +125,7 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
     import threading
 
     import numpy as np
-    from microduck_academy import smoke
+    from microduck_academy import sim_setup
 
     lock_free_during_render = []
 
@@ -139,9 +139,9 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
         t = threading.Thread(target=probe)
         t.start()
         t.join()
-        return np.zeros((smoke.FRAME_H, smoke.FRAME_W, 3), dtype=np.uint8)
+        return np.zeros((sim_setup.FRAME_H, sim_setup.FRAME_W, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(smoke, "render_frame", fake_render)
+    monkeypatch.setattr(sim_setup, "render_frame", fake_render)
     reply = duck.call("sim.frame")
     assert (reply["width"], reply["height"]) == (640, 360)
     assert lock_free_during_render == [
