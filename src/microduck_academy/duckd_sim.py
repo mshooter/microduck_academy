@@ -302,9 +302,11 @@ class DuckSim:
     def _make_renderer(self) -> mujoco.Renderer:
         """Create the one Renderer.
 
-        We define a method so tests can swap in a fake (no GL needed).
+        We define a method so tests can swap in a fake (no GL needed). Goes through
+        sim_setup.make_renderer, which tries GL once per process (a second retry
+        hangs on headless Linux).
         """
-        return mujoco.Renderer(self.model, sim_setup.FRAME_H, sim_setup.FRAME_W)
+        return sim_setup.make_renderer(self.model)
 
     def _render_one_frame(self, renderer, data) -> np.ndarray:
         """Render one frame from a snapshot."""
