@@ -110,7 +110,8 @@ def test_unknown_method_and_bad_params_fail_loudly(duck):
 
 
 def test_sim_frame_is_a_640x360_jpeg(duck):
-    reply = duck.call("sim.frame")
+    # 10 s, like CameraDuck.getImage: the first frame waits for the renderer to be created.
+    reply = duck.call("sim.frame", timeout=10.0)
     assert (reply["width"], reply["height"], reply["format"]) == (640, 360, "jpeg")
     assert base64.b64decode(reply["data"])[:2] == b"\xff\xd8", "JPEG magic bytes"
 
