@@ -120,7 +120,9 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
     """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state.
 
     Uses its own DuckSim with a fake renderer, so the test controls what happens mid-render.
-    Calls frame_jpeg directly: the socket adds nothing to what is tested here.
+    Calls frame_jpeg directly: the socket adds nothing to what is tested here. The fakes are
+    patched on this instance, not the class: the module's server has its own render thread,
+    which may still be warming up and must not run them.
     """
     import threading
 
@@ -129,12 +131,14 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
 
     lock_free_during_render = []
 
-    def fake_render_one_frame(self, renderer, data):
+    sim = duckd_sim.DuckSim()
+
+    def fake_render_one_frame(renderer, data):
         def probe():  # another thread that will ask for the lock
-            got = self.lock.acquire(timeout=0.5)
+            got = sim.lock.acquire(timeout=0.5)
             lock_free_during_render.append(got)
             if got:
-                self.lock.release()
+                sim.lock.release()
 
         t = threading.Thread(target=probe)
 
@@ -142,10 +146,9 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
         t.join()
         return np.zeros((sim_setup.FRAME_H, sim_setup.FRAME_W, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(duckd_sim.DuckSim, "_make_renderer", lambda self: object())
-    monkeypatch.setattr(duckd_sim.DuckSim, "_render_one_frame", fake_render_one_frame)
+    monkeypatch.setattr(sim, "_make_renderer", lambda: object())
+    monkeypatch.setattr(sim, "_render_one_frame", fake_render_one_frame)
 
-    sim = duckd_sim.DuckSim()
     jpeg = sim.frame_jpeg()
 
     assert jpeg[:2] == b"\xff\xd8", "JPEG magic bytes"
