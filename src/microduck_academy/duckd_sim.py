@@ -294,19 +294,18 @@ class DuckSim:
         """Warm up frame rendering.
 
         Ask for one frame and drop it, so the slow Renderer creation (~0.5 s) happens at
-        server start rather than on a student's first getImage(). Without GL it logs the
-        warning once, here.
+        server start rather than on a student's first getImage().
         """
         self._render_requests.put(queue.Queue(maxsize=1))
 
     def _make_renderer(self) -> mujoco.Renderer:
         """Create the one Renderer.
 
-        We define a method so tests can swap in a fake (no GL needed). Goes through
-        sim_setup.make_renderer, which tries GL once per process (a second retry
-        hangs on headless Linux).
+        We define a method so tests can swap in a fake.
         """
-        return sim_setup.make_renderer(self.model)
+        return mujoco.Renderer(
+            self.model, height=sim_setup.FRAME_H, width=sim_setup.FRAME_W
+        )
 
     def _render_one_frame(self, renderer, data) -> np.ndarray:
         """Render one frame from a snapshot."""
@@ -320,20 +319,14 @@ class DuckSim:
         The reply is an RGB array, or the exception that stopped the render.
         """
         renderer = None
-        gl_error = None
         while True:
             reply = self._render_requests.get()
-
-            if gl_error is not None:
-                reply.put(gl_error)
-                continue
 
             if renderer is None:
                 try:
                     renderer = self._make_renderer()
                 except Exception as e:
-                    gl_error = e
-                    log.warning("no OpenGL context, sim.frame will fail: %s", e)
+                    log.warning("cannot create the renderer: %s", e)
                     reply.put(e)
                     continue
 

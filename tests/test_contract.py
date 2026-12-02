@@ -109,11 +109,8 @@ def test_unknown_method_and_bad_params_fail_loudly(duck):
         duck.call("robot.move", {"vx": 0.3, "speed": 1})
 
 
-def test_sim_frame_is_a_640x360_jpeg_when_gl_is_available(duck):
-    try:
-        reply = duck.call("sim.frame")
-    except RuntimeError as e:
-        pytest.skip(f"no OpenGL context here: {e}")
+def test_sim_frame_is_a_640x360_jpeg(duck):
+    reply = duck.call("sim.frame")
     assert (reply["width"], reply["height"], reply["format"]) == (640, 360, "jpeg")
     assert base64.b64decode(reply["data"])[:2] == b"\xff\xd8", "JPEG magic bytes"
 
@@ -121,8 +118,8 @@ def test_sim_frame_is_a_640x360_jpeg_when_gl_is_available(duck):
 def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
     """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state.
 
-    Uses its own DuckSim with a fake renderer, so it runs without OpenGL (CI) too. Calls
-    frame_jpeg directly: the socket adds nothing to what is tested here.
+    Uses its own DuckSim with a fake renderer, so the test controls what happens mid-render.
+    Calls frame_jpeg directly: the socket adds nothing to what is tested here.
     """
     import threading
 

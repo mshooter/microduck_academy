@@ -118,35 +118,11 @@ def trunk_pose(policy):
     return x, y, z, yaw
 
 
-_gl_error: Exception | None = None
-
-
-def make_renderer(
-    model, width: int = FRAME_W, height: int = FRAME_H
-) -> mujoco.Renderer:
-    """Make a mujoco.Renderer, trying OpenGL at most once per process.
-
-    On a machine with no display (like CI), the first try fails. Trying again
-    after that can hang, so later calls re-raise the first error instead.
-
-    Both render_frame and every DuckSim get their renderer from here, so they
-    share that one try.
-    """
-    global _gl_error
-    if _gl_error is not None:
-        raise RuntimeError(f"no OpenGL context (first failure: {_gl_error})")
-    try:
-        return mujoco.Renderer(model, height=height, width=width)
-    except Exception as e:
-        _gl_error = e
-        raise
-
-
 def render_frame(
     model, data, width: int = FRAME_W, height: int = FRAME_H
 ) -> np.ndarray:
     """RGB image from the head camera, no window needed. Needs an OpenGL context (EGL/GLX/CGL)."""
-    renderer = make_renderer(model, width=width, height=height)
+    renderer = mujoco.Renderer(model, height=height, width=width)
     try:
         renderer.update_scene(data, camera=CAMERA)
         return renderer.render().copy()
