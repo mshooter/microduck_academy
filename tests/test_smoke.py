@@ -1,4 +1,4 @@
-"""The shipped policies walk in our loop, and the head camera renders (when a GL context exists)."""
+"""The shipped policies walk in our loop, and the head camera renders."""
 
 import io
 import contextlib
@@ -26,24 +26,7 @@ def test_duck_stays_upright(walked):
     assert walked["upright"]
 
 
-def test_render_fails_fast_after_the_first_gl_failure(monkeypatch):
-    """Retrying GL after GLFW failed to initialise hangs on headless Linux; the second call must not retry."""
-    calls = []
-
-    def broken_renderer(*args, **kwargs):
-        calls.append(1)
-        raise RuntimeError("no display")
-
-    monkeypatch.setattr(sim_setup, "_gl_error", None)
-    monkeypatch.setattr(sim_setup.mujoco, "Renderer", broken_renderer)
-    for _ in range(2):
-        with pytest.raises(RuntimeError):
-            sim_setup.render_frame(model=None, data=None)
-    assert (
-        len(calls) == 1
-    ), "the renderer must be tried once, then the first error reused"
-
-
+@pytest.mark.gl
 def test_head_camera_renders_forward_and_upright():
     with contextlib.redirect_stdout(io.StringIO()):
         model = sim_setup.load_model()
@@ -55,9 +38,6 @@ def test_head_camera_renders_forward_and_upright():
     look, up = -R[:, 2], R[:, 1]
     assert look[0] > 0.99, "camera must look along +x (forward) at the reset pose"
     assert up[2] > 0.99, "camera must be upright (+z up), not rolled a quarter turn"
-    try:
-        frame = sim_setup.render_frame(model, data)
-    except Exception as e:  # no EGL/GLX/CGL context on this machine (headless CI)
-        pytest.skip(f"no OpenGL context for offscreen rendering: {e}")
+    frame = sim_setup.render_frame(model, data)
     assert frame.shape == (sim_setup.FRAME_H, sim_setup.FRAME_W, 3)
     assert frame.std() > 10, "a flat image means the camera is looking into geometry"

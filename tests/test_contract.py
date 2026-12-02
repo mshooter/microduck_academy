@@ -109,19 +109,22 @@ def test_unknown_method_and_bad_params_fail_loudly(duck):
         duck.call("robot.move", {"vx": 0.3, "speed": 1})
 
 
-def test_sim_frame_is_a_640x360_jpeg_when_gl_is_available(duck):
-    try:
-        reply = duck.call("sim.frame")
-    except RuntimeError as e:
-        pytest.skip(f"no OpenGL context here: {e}")
+@pytest.mark.gl
+def test_sim_frame_is_a_640x360_jpeg(duck):
+    # 10 s, like CameraDuck.getImage: the first frame waits for the renderer to be created.
+    reply = duck.call("sim.frame", timeout=10.0)
     assert (reply["width"], reply["height"], reply["format"]) == (640, 360, "jpeg")
     assert base64.b64decode(reply["data"])[:2] == b"\xff\xd8", "JPEG magic bytes"
 
 
-def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
-    duck, server, monkeypatch
-):
-    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state."""
+def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
+    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state.
+
+    Uses its own DuckSim with a fake renderer, so the test controls what happens mid-render.
+    Calls frame_jpeg directly: the socket adds nothing to what is tested here. The fakes are
+    patched on this instance, not the class: the module's server has its own render thread,
+    which may still be warming up and must not run them.
+    """
     import threading
 
     import numpy as np
@@ -129,21 +132,27 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
 
     lock_free_during_render = []
 
-    def fake_render(model, data, *args, **kwargs):
-        def probe():  # another thread, like the control loop
-            got = server.sim.lock.acquire(timeout=0.5)
+    sim = duckd_sim.DuckSim()
+
+    def fake_render_one_frame(renderer, data):
+        def probe():  # another thread that will ask for the lock
+            got = sim.lock.acquire(timeout=0.5)
             lock_free_during_render.append(got)
             if got:
-                server.sim.lock.release()
+                sim.lock.release()
 
         t = threading.Thread(target=probe)
+
         t.start()
         t.join()
         return np.zeros((sim_setup.FRAME_H, sim_setup.FRAME_W, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(sim_setup, "render_frame", fake_render)
-    reply = duck.call("sim.frame")
-    assert (reply["width"], reply["height"]) == (640, 360)
+    monkeypatch.setattr(sim, "_make_renderer", lambda: object())
+    monkeypatch.setattr(sim, "_render_one_frame", fake_render_one_frame)
+
+    jpeg = sim.frame_jpeg()
+
+    assert jpeg[:2] == b"\xff\xd8", "JPEG magic bytes"
     assert lock_free_during_render == [
         True
     ], "the control loop could not take the lock during a render"

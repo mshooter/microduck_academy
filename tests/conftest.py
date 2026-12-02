@@ -8,6 +8,26 @@ import time
 import pytest
 from microduck_academy import duckd_sim
 
+# For now: GitHub's macOS runners are VMs without a GPU, and MuJoCo's CGL fails there with
+# "invalid pixel format", so CI sets MICRODUCK_SKIP_GL=1 on macOS only. Everywhere else
+# (Ubuntu CI under Xvfb, a laptop) the @pytest.mark.gl tests must render.
+SKIP_GL = os.environ.get("MICRODUCK_SKIP_GL") == "1"
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "gl: needs an OpenGL context; skipped when MICRODUCK_SKIP_GL=1"
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if not SKIP_GL:
+        return
+    skip = pytest.mark.skip(reason="MICRODUCK_SKIP_GL=1 (no GL on macOS CI runners)")
+    for item in items:
+        if "gl" in item.keywords:
+            item.add_marker(skip)
+
 
 @pytest.fixture(scope="module")
 def server():
