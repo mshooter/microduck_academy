@@ -87,7 +87,9 @@ HEAD_EXPIRY = 0.5  # s of sim time without a robot.head before the head goes bac
 HEAD_FIELDS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
 HEAD_LIMIT = 1.4  # rad, PolicyInference.head_max for the new-command policies
 BALL_RADIUS = 0.035  # m, from assets/microduck/ball.xml
-# Where a seeded sim.reset may put the ball: m, world frame, ahead of the duck (docs/api.md, sim.reset).
+# Where a seeded sim.reset may put the ball, m, world frame (docs/api.md, sim.reset). After a reset
+# the duck stands at the origin facing +x, so x is ahead and +y is to its left. Changing this area
+# moves the spot of every seed.
 BALL_X = (0.5, 1.5)
 BALL_Y = (-0.5, 0.5)
 CAMERA_ABOVE_TRUNK = (
