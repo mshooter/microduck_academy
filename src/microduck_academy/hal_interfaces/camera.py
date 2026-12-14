@@ -25,7 +25,10 @@ class CameraDuck:
 
     def getImage(self) -> np.ndarray:
         """Head camera, 360x640x3 BGR uint8."""
-        frame = self._duck.call("sim.frame")
+        # Longer than the server's own 5 s wait for the render thread (DuckSim.frame_jpeg),
+        # so a slow first frame (the renderer is still being created) still arrives, and a
+        # failed render comes back as the server's error rather than a client timeout.
+        frame = self._duck.call("sim.frame", timeout=10.0)
 
         # Check format
         if frame["format"] != "jpeg":

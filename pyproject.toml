@@ -27,6 +27,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["gl: needs an OpenGL context"]
 
 [tool.black]
 target-version = ["py312"]
