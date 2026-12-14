@@ -20,10 +20,16 @@ jobs:
       - run: uv run black --check .
       # Linux runners have no display: Xvfb gives GLFW (MuJoCo's default GL) a virtual one,
       # so the head camera renders the same way it does on a student's Linux desktop.
+      # libegl1 and libgl1-mesa-dri are for the headless EGL step below.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+        run: sudo apt-get update && sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} uv run pytest -q
         env:
           # For now: macOS runners have no GPU and MuJoCo's CGL cannot make a context there,
           # so the @pytest.mark.gl tests are skipped on macOS CI only (see tests/conftest.py).
           MICRODUCK_SKIP_GL: ${{ runner.os == 'macOS' && '1' || '' }}
+      # With no display, the package defaults MUJOCO_GL to egl (src/microduck_academy/__init__.py),
+      # as on a student's SSH session or Docker container. No GPU here, so Mesa renders in software.
+      - if: runner.os == 'Linux'
+        name: GL tests, headless (EGL default)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY uv run pytest -q -m gl
