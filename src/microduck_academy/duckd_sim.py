@@ -220,11 +220,15 @@ class DuckSim:
             self._set_head([0.0] * len(HEAD_FIELDS))
             self.deadman = Deadman()
             self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
+            # reset_pose also resets the ball's joint, so without a seed
+            # the ball is back at its start spot, 0.3 m ahead
             if seed is not None:
-                self._place_ball(*ball_placement(seed))
+                self._set_ball_position(*ball_placement(seed))
 
-    def _place_ball(self, x: float, y: float) -> None:
+    def _set_ball_position(self, x: float, y: float) -> None:
         """Put the ball at rest on the floor at position (x, y), world frame."""
+        if not self.has_ball:
+            raise RuntimeError("this scene has no ball (no `ball_free` joint)")
         with self.lock:
             adr, vadr = self.policy.ball_qpos_adr, self.policy.ball_qvel_adr
             self.data.qpos[adr : adr + 3] = [
@@ -532,7 +536,7 @@ class DuckSim:
         p = _params(params, {"x", "y"})
         if not self.has_ball:
             return {"accepted": False, "reason": "no ball in this scene"}
-        self._place_ball(float(p.get("x", 0.3)), float(p.get("y", 0.0)))
+        self._set_ball_position(float(p.get("x", 0.3)), float(p.get("y", 0.0)))
         return {"accepted": True}
 
     METHODS: dict[str, Callable[["DuckSim", Any], Any]] = {
