@@ -35,6 +35,10 @@ pre-commit hook fixes formatting before you commit; without it, you can run `uv 
 * **Message names are copied, not invented.** They come from Pollen's `duck-ipc-proto`.
   Anything that only exists in simulation is prefixed `sim.` so it is obvious it is not on the
   real robot.
+* **`_adr` means address, from MuJoCo.** MuJoCo keeps the sim state in flat arrays
+  (`data.qpos`, `data.qvel`, `data.sensordata`) and calls the start index of a joint's or
+  sensor's slice its address (`model.jnt_qposadr`, `model.sensor_adr`). We keep that suffix,
+  as in `ball_qpos_adr`, so our code reads like MuJoCo's and like Pollen's `infer_policy.py`.
 * **Physics and inference stay separate.** Stepping the simulator and running the policy are
   different functions with a fixed inference rate. That split is what gets ported to Gazebo.
 * **Pinned versions.** MuJoCo, onnxruntime and numpy are pinned to Pollen's training repo on
