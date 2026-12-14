@@ -75,11 +75,9 @@ def test_import_connects_and_state_streams(fresh):
     assert fresh.getPolicy() in {"walk", "stand", "sit"}
 
 
+@pytest.mark.gl
 def test_get_image_is_bgr_640x360(fresh):
-    try:
-        image = fresh.getImage()
-    except RuntimeError as e:
-        pytest.skip(f"no OpenGL context here: {e}")
+    image = fresh.getImage()
     assert image.shape == (360, 640, 3)
     assert image.dtype == np.uint8
     assert image.flags[

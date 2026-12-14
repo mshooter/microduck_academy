@@ -18,4 +18,18 @@ jobs:
       - uses: astral-sh/setup-uv@v10.2.0
       - run: uv sync --locked
       - run: uv run black --check .
-      - run: uv run pytest -q
+      # Linux packages:
+      # - xvfb: gives GLFW (MuJoCo's default GL) a virtual display, which more
+      #   closely replicates a student's Linux desktop.
+      # - libegl1 and libgl1-mesa-dri: for the headless EGL step below.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri
+      # Run all tests.
+      # On Linux, under the Xvfb virtual display.
+      # On mac, skip the @pytest.mark.gl tests (MuJoCo has no software GL on macOS and macOS runners have no GPU)
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a uv run pytest -q' || 'uv run pytest -q -m "not gl"' }}
+      # Run GL tests on Linux with no display (as on a student's SSH session or Docker container). 
+      # The package then defaults MUJOCO_GL to egl, which renders in software.
+      - if: runner.os == 'Linux'
+        name: GL tests, headless (EGL default)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY uv run pytest -q -m gl

@@ -45,6 +45,12 @@ The server speaks [`docs/api.md`](docs/api.md): the real robot's `robot.*` inten
 socket, one JSON-RPC object per line, plus `sim.frame`, `sim.reset` and `sim.spawnBall`.
 `tests/test_contract.py` runs the demo against it.
 
+To see the duck's head camera in an OpenCV window, run the camera example against the server:
+
+```bash
+uv run python examples/camera_view.py                    # terminal 2: walk 5 s showing the camera, print the frame rate
+```
+
 Versions are pinned to Pollen's training repo (MuJoCo 3.10.0, onnxruntime 1.24.4,
 numpy 2.4.1). On macOS, MuJoCo's viewer window needs `mjpython` instead of `python`;
 headless use is unaffected.
@@ -59,10 +65,12 @@ then `duckd_sim.py`. Each file starts with a docstring saying what it is for.
 | `docs/api.md` | The message contract: every method, its fields, and where each name comes from in Pollen's source |
 | `src/microduck_academy/duckd_sim.py` | The server. Runs the simulation at 50 Hz in a thread and maps each protocol method onto Pollen's policy loop. Start here to add a method |
 | `src/microduck_academy/rpc.py` | JSON-RPC over a Unix socket, one object per line. Knows nothing about ducks; reusable for any handler |
-| `src/microduck_academy/smoke.py` | Model loading, the two halves of the control loop (policy and physics), pose and camera helpers. The server is built from these |
+| `src/microduck_academy/sim_setup.py` | Model loading, the two halves of the control loop (policy and physics), pose and camera helpers. The server is built from these |
+| `src/microduck_academy/smoke.py` | The smoke test: stand, walk forward, save one head-camera frame, using `sim_setup.py` |
 | `src/microduck_academy/vendor/infer_policy.py` | Pollen's policy loop, copied unmodified (see `NOTICE`). Never edit; override in code |
 | `src/microduck_academy/hal_interfaces/client.py` | The connection to the server, standard library only. What the `hal_interfaces` classes sit on |
 | `examples/demo.py` | Walks the duck for a few seconds through `MotorsDuck` and `OdometryDuck` |
+| `examples/camera_view.py` | Shows the head camera in an OpenCV window through `GUI.showImage`, and prints the frame rate |
 | `assets/microduck/`, `assets/policies/` | The robot model and the nine ONNX policies, copied unmodified from Pollen (see `NOTICE`) |
 | `tests/test_assets.py` | The vendored files are complete and have the shapes the code relies on |
 | `tests/test_smoke.py` | The policies walk in our loop and the camera renders |

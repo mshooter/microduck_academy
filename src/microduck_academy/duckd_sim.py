@@ -4,7 +4,7 @@
     uv run python -m microduck_academy.duckd_sim --viewer        # plus a MuJoCo window (macOS: mjpython)
     uv run python examples/demo.py                               # in another terminal
 
-The simulation is the smoke test's loop (load_model, build_policy, control_tick,
+The simulation is sim_setup.py's loop (load_model, build_policy, control_tick,
 step_physics) run at 50 Hz in a thread, wrapped in a lock. Socket handling is
 in rpc.py. This file is the mapping between the protocol and Pollen's
 PolicyInference:
@@ -16,7 +16,7 @@ PolicyInference:
     robot.look       -> head_offset from a geometric approximation with measured signs; does not expire
     robot.do         -> trigger_ground_pick / trigger_behavior / toggle_sit
     robot.subscribe  -> streaming is done by rpc.py; the frame comes from DuckSim.state()
-    sim.frame        -> render_frame (needs an OpenGL context; EGL/GLX/CGL)
+    sim.frame        -> frame_jpeg puts a request, which _render_loop renders with a long-lived mujoco.Renderer
     sim.reset        -> reset_pose
     sim.spawnBall    -> move the ball's free joint
 
@@ -27,16 +27,20 @@ Threads, and the one lock they share:
                                     │                 handler.handle(method, params), reply if it had an id
                                     └─ per subscribed client: stream thread, handler.state() every 1/hz
 
-    DuckSim (handler)  ─── everything below holds self.lock ───
-      handle()  METHODS table -> pokes PolicyInference (set_vel_cmd, head_offset, trigger_*)
-      state()   trunk pose, joints, gravity, deadman -> one robot.state frame
-      frame     copies MjData under the lock, then renders the copy outside it
+    DuckSim (handler)  ─── everything below takes self.lock, except frame_jpeg ───
+      handle()  METHODS table -> pokes PolicyInference (set_vel_cmd, head_offset, trigger_*).
+      state()   trunk pose, joints, gravity, deadman -> one robot.state frame.
+      frame_jpeg()  asks the render thread for a frame, waits up to 5 s; takes no lock itself
+      _render_loop  render thread, started in __init__, the only thread that touches GL:
+                  owns the one Renderer (made on the first request; render_warm_up() sends
+                  a request at server start). One request at a time: copies MjData under
+                  the lock (microseconds), then renders the copy outside it
       tick()    control thread, 50 Hz real time:
                   1. deadman.check(t): zero the velocity if the last move is older than MOVE_EXPIRY,
                      head_deadman.check(t): zero the head if the last head is older than HEAD_EXPIRY
-                  2. smoke.control_tick(policy): observation -> ONNX -> data.ctrl
-                  3. smoke.step_physics(): 4 x mj_step
-      --viewer  main thread, view.sync() under the same lock
+                  2. sim_setup.control_tick(policy): observation -> ONNX -> data.ctrl
+                  3. sim_setup.step_physics(): 4 x mj_step.
+      --viewer  main thread, view.sync() under the same lock.
 
 To add a method: write a `_name(self, p)` method on DuckSim that returns the
 result (or raises RpcError), add it to DuckSim.METHODS, add a section to
@@ -54,14 +58,16 @@ import io
 import logging
 import math
 import os
+import queue
 import sys
 import threading
 import time
 from typing import Any, Callable
 
 import mujoco
+import numpy as np
 
-from microduck_academy import smoke
+from microduck_academy import sim_setup
 from microduck_academy.rpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -74,7 +80,7 @@ log = logging.getLogger("duckd")
 
 API_VERSION = 16  # duck-ipc-proto lib.rs, commit 590b986
 DEFAULT_SOCKET = "/tmp/duckd.sock"
-CONTROL_HZ = 1.0 / smoke.CONTROL_DT
+CONTROL_HZ = 1.0 / sim_setup.CONTROL_DT
 MOVE_EXPIRY = 0.5  # s of sim time without a robot.move before the velocity is zeroed. Real value unknown.
 HEAD_EXPIRY = 0.5  # s of sim time without a robot.head before the head goes back to default. Real value unknown.
 HEAD_FIELDS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
@@ -155,12 +161,13 @@ class DuckSim:
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        self.model = smoke.load_model()
+        self.model = sim_setup.load_model()
         self.data = mujoco.MjData(self.model)
-        self.policy = smoke.build_policy(self.model, self.data)
+        self.policy = sim_setup.build_policy(self.model, self.data)
         self.cam = mujoco.mj_name2id(
-            self.model, mujoco.mjtObj.mjOBJ_CAMERA, smoke.CAMERA
+            self.model, mujoco.mjtObj.mjOBJ_CAMERA, sim_setup.CAMERA
         )
+
         # Joint names in actuator order, which is also the order of the policy's qpos indices,
         # so the head's slots are looked up by name rather than assumed.
         self.joint_names = [
@@ -174,8 +181,14 @@ class DuckSim:
         self.head_slots = [self.joint_names.index(name) for name in HEAD_FIELDS]
         self.deadman = Deadman()
         self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
+
         self._frame_data = mujoco.MjData(self.model)
-        self._frame_lock = threading.Lock()
+        self._render_requests = queue.Queue()
+        self._render_thread = threading.Thread(
+            target=self._render_loop, name="render", daemon=True
+        )
+        self._render_thread.start()
+
         self.loop_hz = 0.0
         self.missed = 0
         self.reset()
@@ -184,7 +197,7 @@ class DuckSim:
     def reset(self) -> None:
         with self.lock:
             self._end_any_skill()
-            smoke.reset_pose(self.model, self.data, self.policy)
+            sim_setup.reset_pose(self.model, self.data, self.policy)
             # Through _set_head, not just the array, or the policy keeps the old head command.
             self._set_head([0.0] * len(HEAD_FIELDS))
             self.deadman = Deadman()
@@ -197,12 +210,12 @@ class DuckSim:
                 self.policy.set_vel_cmd(0.0, 0.0, 0.0)
             if self.head_deadman.check(self.data.time):
                 self._set_head([0.0] * len(HEAD_FIELDS))
-            smoke.control_tick(self.policy)
-            smoke.step_physics(self.model, self.data)
+            sim_setup.control_tick(self.policy)
+            sim_setup.step_physics(self.model, self.data)
 
     def run_forever(self, stop: threading.Event, realtime: bool = True) -> None:
         """Tick until `stop` is set, pacing to real time and counting the ticks that overran."""
-        period = smoke.CONTROL_DT
+        period = sim_setup.CONTROL_DT
         window_start, window_ticks = time.monotonic(), 0
         next_tick = time.monotonic()
         while not stop.is_set():
@@ -262,7 +275,7 @@ class DuckSim:
     def state(self) -> dict[str, Any]:
         """One robot.state frame, the shape in docs/api.md section 2."""
         with self.lock:
-            x, y, z, yaw = smoke.trunk_pose(self.policy)
+            x, y, z, yaw = sim_setup.trunk_pose(self.policy)
             q = self.data.qpos[self.policy.joint_qpos_indices]
             gravity = self.policy.get_projected_gravity()
             move: dict[str, Any] = {
@@ -277,7 +290,7 @@ class DuckSim:
                 "head": [round(float(q[i]), 4) for i in self.head_slots],
                 "policy": self._policy_name(),
                 "safety": {
-                    "fallen": bool(z < smoke.FALL_Z),
+                    "fallen": bool(z < sim_setup.FALL_Z),
                     "limp": False,
                     "gravity": [round(float(g), 3) for g in gravity],
                 },
@@ -290,22 +303,92 @@ class DuckSim:
                 },
             }
 
+    # -- rendering ----------------------------------------
+
+    def render_warm_up(self) -> None:
+        """Warm up frame rendering.
+
+        Ask for one frame and drop it, so the slow Renderer creation (~0.5 s) happens at
+        server start rather than on a student's first getImage().
+        """
+        self._render_requests.put(queue.Queue(maxsize=1))
+
+    def _make_renderer(self) -> mujoco.Renderer:
+        """Create the one Renderer.
+
+        We define a method so tests can swap in a fake.
+        """
+        return mujoco.Renderer(
+            self.model, height=sim_setup.FRAME_H, width=sim_setup.FRAME_W
+        )
+
+    def _render_one_frame(self, renderer, data) -> np.ndarray:
+        """Render one frame from a snapshot."""
+        renderer.update_scene(data, camera=sim_setup.CAMERA)
+        return renderer.render().copy()
+
+    def _render_loop(self) -> None:
+        """Serve render requests one at a time, for the life of the server.
+
+        The only thread that touches GL: it owns the one Renderer. Each request is a one-slot queue.
+        The reply is an RGB array, or the exception that stopped the render.
+
+        If creating the Renderer fails, that error is kept and sent to every later request
+        without trying again: retrying GLFW after it failed to start can hang.
+        """
+        renderer = None
+        renderer_error = None
+        while True:
+            reply = self._render_requests.get()
+
+            if renderer_error is not None:
+                reply.put(renderer_error)
+                continue
+
+            if renderer is None:
+                try:
+                    renderer = self._make_renderer()
+                except Exception as e:
+                    renderer_error = e
+                    log.warning(
+                        "cannot create the renderer, sim.frame will fail: %s", e
+                    )
+                    reply.put(e)
+                    continue
+
+            try:
+                # copy live state into snapshot
+                with self.lock:
+                    mujoco.mj_copyData(self._frame_data, self.model, self.data)
+                rendered_frame = self._render_one_frame(renderer, self._frame_data)
+                reply.put(rendered_frame)
+            except Exception as e:  # a one-off render failure: report it, try again
+                reply.put(e)
+
     def frame_jpeg(self) -> bytes:
-        """Render the head camera from a snapshot. The sim lock is held only to copy the state
-        (microseconds), not while rendering and encoding, so a slow frame never stalls the 50 Hz
-        loop. `_frame_lock` keeps two clients from rendering into the same snapshot at once.
+        """Head camera as JPEG bytes.
+
+        Asks the render thread for a frame and waits for it (up to 5 s). The render thread holds
+        the sim lock only to copy the state, not while rendering, so a slow frame never stalls
+        the 50 Hz loop.
         """
         from PIL import Image
 
-        with self._frame_lock:
-            with self.lock:
-                mujoco.mj_copyData(self._frame_data, self.model, self.data)
-            try:
-                rgb = smoke.render_frame(self.model, self._frame_data)
-            except Exception as e:  # no OpenGL context (CI, a bare server)
-                raise RpcError(
-                    INTERNAL_ERROR, f"cannot render: {type(e).__name__}: {e}"
-                ) from None
+        # Ask render thread for a frame
+        reply = queue.Queue(maxsize=1)
+        self._render_requests.put(reply)
+        try:
+            rgb = reply.get(timeout=5.0)
+        except queue.Empty:
+            raise RpcError(INTERNAL_ERROR, "render timed out after 5 s") from None
+
+        # Handle exception from reply
+        if isinstance(rgb, Exception):
+            raise RpcError(
+                INTERNAL_ERROR, f"cannot render: {type(rgb).__name__}: {rgb}"
+            )
+
+        # jpeg encoding
         buf = io.BytesIO()
         Image.fromarray(rgb).save(buf, format="JPEG", quality=85)
         return buf.getvalue()
@@ -387,14 +470,14 @@ class DuckSim:
 
     def _subscribe(self, params: Any) -> Params:
         _params(params, {"hz"})  # the stream itself is started by rpc.py
-        loaded = {key: file for file, key in smoke.POLICY_ROLES.values()}
+        loaded = {key: file for file, key in sim_setup.POLICY_ROLES.values()}
         return {"accepted": True, **loaded}
 
     def _frame(self, params: Any) -> Params:
         _params(params, set())
         return {
-            "width": smoke.FRAME_W,
-            "height": smoke.FRAME_H,
+            "width": sim_setup.FRAME_W,
+            "height": sim_setup.FRAME_H,
             "format": "jpeg",
             "data": base64.b64encode(self.frame_jpeg()).decode("ascii"),
         }
@@ -457,6 +540,8 @@ class DuckServer:
         )
         self._thread.start()
         self.rpc.start()
+
+        self.sim.render_warm_up()
         return self
 
     def close(self) -> None:
@@ -516,7 +601,7 @@ def main() -> None:
                     while view.is_running():
                         with duck.sim.lock:
                             view.sync()
-                        time.sleep(smoke.CONTROL_DT)
+                        time.sleep(sim_setup.CONTROL_DT)
             else:
                 while True:
                     time.sleep(1.0)
