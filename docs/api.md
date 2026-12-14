@@ -551,7 +551,7 @@ commit. `sim.*` methods have no source; they are ours.
 | Pollen's state frame used as the example; missing `odom` means origin | 4580 to 4591 |
 | clients ignore unknown keys | 423 to 424 |
 | the full `robot.*` list | 296 to 425 |
-| measured facts (dead zone, frame geometry) | this repo, `src/microduck_academy/smoke.py`, 2026-09-26 |
+| measured facts (dead zone, frame geometry) | this repo, `src/microduck_academy/sim_setup.py` and `smoke.py`, 2026-09-26 |
 
 What the robot *does* with a message (as opposed to its shape) comes from
 the daemon,
