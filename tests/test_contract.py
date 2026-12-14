@@ -158,6 +158,28 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
     ], "the control loop could not take the lock during a render"
 
 
+def test_sim_frame_does_not_retry_a_renderer_that_failed(monkeypatch):
+    """Retrying GLFW after it failed to start can hang: try once, then resend the first error.
+
+    Own DuckSim, fake patched on the instance, as in the lock test above.
+    """
+    sim = duckd_sim.DuckSim()
+    calls = []
+
+    def broken_renderer():
+        calls.append(1)
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(sim, "_make_renderer", broken_renderer)
+
+    for _ in range(2):
+        with pytest.raises(duckd_sim.RpcError, match="no display"):
+            sim.frame_jpeg()
+    assert (
+        len(calls) == 1
+    ), "the renderer must be tried once, then the first error resent"
+
+
 def test_demo_script_runs_against_the_server(server):
     out = subprocess.run(
         [

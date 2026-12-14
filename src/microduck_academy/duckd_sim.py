@@ -317,16 +317,27 @@ class DuckSim:
 
         The only thread that touches GL: it owns the one Renderer. Each request is a one-slot queue.
         The reply is an RGB array, or the exception that stopped the render.
+
+        If creating the Renderer fails, that error is kept and sent to every later request
+        without trying again: retrying GLFW after it failed to start can hang.
         """
         renderer = None
+        renderer_error = None
         while True:
             reply = self._render_requests.get()
+
+            if renderer_error is not None:
+                reply.put(renderer_error)
+                continue
 
             if renderer is None:
                 try:
                     renderer = self._make_renderer()
                 except Exception as e:
-                    log.warning("cannot create the renderer: %s", e)
+                    renderer_error = e
+                    log.warning(
+                        "cannot create the renderer, sim.frame will fail: %s", e
+                    )
                     reply.put(e)
                     continue
 
