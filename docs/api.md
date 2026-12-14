@@ -193,8 +193,10 @@ joints. Discrete.
 ← {"jsonrpc":"2.0","id":3,"result":{"head":{"neck_pitch":0.0,"head_pitch":0.4,"head_yaw":0.0,"head_roll":0.0},"clamped":false}}
 ```
 
-The reply's `head` is what was sent to the joints; resend it as
-`robot.head` to hold the gaze. `clamped: true` means the point is beyond
+The reply's `head` is what was sent to the joints. The pose persists
+until the next `robot.look`, `robot.head` or `sim.reset`: a look does not
+expire, and it cancels any `robot.head` that was waiting to expire.
+`clamped: true` means the point is beyond
 the head's reach and the joints are the closest gaze, not a lock. The
 numbers in the example are illustrative. A point straight above or below
 the trunk origin (`x` and `y` both 0) has no direction to look in and is
@@ -209,6 +211,11 @@ after looking down.
 Head joint targets, radians. Continuous. The joint-space form of
 `robot.look`; use `robot.look` when you care about a direction, since which
 way a positive `head_yaw` turns is not stated in the protocol.
+
+Like `robot.move`, a head command expires: resend it at 20 to 50 Hz to
+hold the pose. If none arrives for 0.5 s on the simulator, the head goes
+back to its default pose (all four offsets zero). To point the head once
+and leave it there, use `robot.look`.
 
 | field | type |
 |---|---|
@@ -462,8 +469,10 @@ for a fetch exercise later.
 
 Settled when the real daemon's source is read or the real robot is measured.
 
-- The simulator zeroes a `robot.move` 0.5 s after the last one. The real
-  robot's timeout is not known. Resend at 20 Hz and you are safe on both.
+- The simulator zeroes a `robot.move` 0.5 s after the last one, and puts
+  the head back to its default pose 0.5 s after the last `robot.head`. The
+  real robot's timeouts are not known. Resend at 20 Hz and you are safe on
+  both.
 - Whether the real robot requires `hello` before other calls. The
   simulator accepts it and does not require it.
 - `state.head` is `neck_pitch, head_pitch, head_yaw, head_roll`, the
@@ -513,8 +522,8 @@ uv run python examples/demo.py                      # terminal 2
 ```
 
 `tests/test_contract.py` runs the client and the demo against the server and checks the
-shapes above, plus that the duck walks, that a move expires, and that
-`robot.look` turns the camera down.
+shapes above, plus that the duck walks, that a move and a head command expire, that a
+`robot.look` does not, and that `robot.look` turns the camera down.
 
 ## Appendix: where each name comes from
 

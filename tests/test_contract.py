@@ -117,19 +117,22 @@ def test_unknown_method_and_bad_params_fail_loudly(duck):
         duck.call("robot.move", {"vx": 0.3, "speed": 1})
 
 
-def test_sim_frame_is_a_640x360_jpeg_when_gl_is_available(duck):
-    try:
-        reply = duck.call("sim.frame")
-    except RuntimeError as e:
-        pytest.skip(f"no OpenGL context here: {e}")
+@pytest.mark.gl
+def test_sim_frame_is_a_640x360_jpeg(duck):
+    # 10 s, like CameraDuck.getImage: the first frame waits for the renderer to be created.
+    reply = duck.call("sim.frame", timeout=10.0)
     assert (reply["width"], reply["height"], reply["format"]) == (640, 360, "jpeg")
     assert base64.b64decode(reply["data"])[:2] == b"\xff\xd8", "JPEG magic bytes"
 
 
-def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
-    duck, server, monkeypatch
-):
-    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state."""
+def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(monkeypatch):
+    """A slow render must not stall the 50 Hz loop: the lock is held only to copy the state.
+
+    Uses its own DuckSim with a fake renderer, so the test controls what happens mid-render.
+    Calls frame_jpeg directly: the socket adds nothing to what is tested here. The fakes are
+    patched on this instance, not the class: the module's server has its own render thread,
+    which may still be warming up and must not run them.
+    """
     import threading
 
     import numpy as np
@@ -137,24 +140,52 @@ def test_sim_frame_does_not_hold_the_sim_lock_while_rendering(
 
     lock_free_during_render = []
 
-    def fake_render(model, data, *args, **kwargs):
-        def probe():  # another thread, like the control loop
-            got = server.sim.lock.acquire(timeout=0.5)
+    sim = duckd_sim.DuckSim()
+
+    def fake_render_one_frame(renderer, data):
+        def probe():  # another thread that will ask for the lock
+            got = sim.lock.acquire(timeout=0.5)
             lock_free_during_render.append(got)
             if got:
-                server.sim.lock.release()
+                sim.lock.release()
 
         t = threading.Thread(target=probe)
+
         t.start()
         t.join()
         return np.zeros((sim_setup.FRAME_H, sim_setup.FRAME_W, 3), dtype=np.uint8)
 
-    monkeypatch.setattr(sim_setup, "render_frame", fake_render)
-    reply = duck.call("sim.frame")
-    assert (reply["width"], reply["height"]) == (640, 360)
+    monkeypatch.setattr(sim, "_make_renderer", lambda: object())
+    monkeypatch.setattr(sim, "_render_one_frame", fake_render_one_frame)
+
+    jpeg = sim.frame_jpeg()
+
+    assert jpeg[:2] == b"\xff\xd8", "JPEG magic bytes"
     assert lock_free_during_render == [
         True
     ], "the control loop could not take the lock during a render"
+
+
+def test_sim_frame_does_not_retry_a_renderer_that_failed(monkeypatch):
+    """Retrying GLFW after it failed to start can hang: try once, then resend the first error.
+
+    Own DuckSim, fake patched on the instance, as in the lock test above.
+    """
+    sim = duckd_sim.DuckSim()
+    calls = []
+
+    def broken_renderer():
+        calls.append(1)
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(sim, "_make_renderer", broken_renderer)
+
+    for _ in range(2):
+        with pytest.raises(duckd_sim.RpcError, match="no display"):
+            sim.frame_jpeg()
+    assert (
+        len(calls) == 1
+    ), "the renderer must be tried once, then the first error resent"
 
 
 def test_demo_script_runs_against_the_server(server):
@@ -212,6 +243,47 @@ def test_move_expires_without_resend(duck, wait_sim_seconds):
     state = wait_sim_seconds(duck, duckd_sim.MOVE_EXPIRY + 0.3)
     assert state["move"]["applied"] == [0.0, 0.0, 0.0]
     assert state["move"]["limited_by"] == ["expired"]
+
+
+def head_offset(sim) -> list[float]:
+    """The head command the policy is following right now, in HEAD_FIELDS order."""
+    with sim.lock:
+        return [round(float(v), 4) for v in sim.policy.head_offset]
+
+
+HEAD_DOWN = {"neck_pitch": 0.0, "head_pitch": 0.4, "head_yaw": 0.0, "head_roll": 0.0}
+
+
+def test_head_expires_without_resend(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    level = wait_sim_seconds(duck, 0.5)["head"][1]  # head_pitch, standing
+    duck.notify("robot.head", HEAD_DOWN)
+    held = wait_sim_seconds(duck, 0.3)["head"][1]
+    assert head_offset(server.sim) == [0.0, 0.4, 0.0, 0.0]
+    state = wait_sim_seconds(duck, duckd_sim.HEAD_EXPIRY + 0.7)
+    assert head_offset(server.sim) == [0.0, 0.0, 0.0, 0.0]
+    assert abs(state["head"][1] - level) < abs(
+        held - level
+    ), f"head_pitch {level:.2f} -> {held:.2f} -> {state['head'][1]:.2f}, expected back towards level"
+
+
+def test_head_holds_while_resent(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    t0 = duck.wait_for_state()["t"]
+    while duck.state()["t"] - t0 < duckd_sim.HEAD_EXPIRY * 3:
+        duck.notify("robot.head", HEAD_DOWN)
+        wait_sim_seconds(duck, 0.05)
+    assert head_offset(server.sim) == [0.0, 0.4, 0.0, 0.0]
+
+
+def test_look_does_not_expire_and_cancels_head_expiry(duck, server, wait_sim_seconds):
+    duck.call("robot.subscribe", {"hz": 20})
+    duck.notify("robot.head", {"head_yaw": 0.3})
+    look = duck.call("robot.look", {"x": 0.3, "y": 0.0, "z": -0.12})
+    wanted = [look["head"][k] for k in duckd_sim.HEAD_FIELDS]
+    assert any(wanted)
+    wait_sim_seconds(duck, duckd_sim.HEAD_EXPIRY + 0.5)
+    assert head_offset(server.sim) == wanted
 
 
 def camera_look_z(sim) -> float:
