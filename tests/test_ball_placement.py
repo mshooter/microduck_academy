@@ -4,10 +4,6 @@ import pytest
 from microduck_academy.duckd_sim import BALL_X, BALL_Y, ball_placement
 
 
-def test_same_seed_same_placement():
-    assert ball_placement(42) == ball_placement(42)
-
-
 def test_different_seed_different_placement():
     assert ball_placement(1) != ball_placement(2)
 
