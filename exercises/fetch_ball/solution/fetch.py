@@ -1,16 +1,17 @@
-"""State machine for the fetch exercise: find the ball and walk up to it.
+"""State machine for the fetch exercise: find the ball, walk up to it and sit.
 
-First version: SEARCH -> APPROACH -> DONE. The duck turns until it sees the
-ball, then walks towards it, steering to keep it in the middle of the frame,
-and stops when the ball reaches the bottom of the frame.
+SEARCH -> APPROACH -> LOOK_DOWN -> CLOSE_IN -> LOOK_CLOSER -> LAST_STEP -> DONE, then sit.
+The duck turns until it sees the ball, then walks towards it, steering to keep it in
+the middle of the frame. Each time the ball reaches the bottom of the frame it looks
+lower and walks on, so it stops right by the ball. Then it sits, looking at it.
 
-Planned next: ROULADE at the ball, then RETURN to where the duck started.
-
-Start duckd_sim.py first, then:
+Start duckd_sim.py first, put the ball somewhere with a seed, then run this:
+    uv run python -c "from microduck_academy.hal_interfaces.client import DuckClient; print(DuckClient().call('sim.reset', {'ball_seed': 8}))"
     uv run python exercises/fetch_ball/solution/fetch.py
 """
 
 import sys
+import time
 from pathlib import Path
 
 import vision
@@ -47,6 +48,15 @@ MAX_NO_BALL_FRAMES = 5  # frames in a row without the ball before searching agai
 REACHED_BOTTOM_Y = 0.9 * FRAME_HEIGHT
 REACHED_DELTA_X_RANGE = 0.2  # the ball also has to be within 20% of the frame centre
 
+# Points to look at, m, trunk frame. Each time the ball reaches the bottom of the view the
+# duck looks lower and walks on, so it ends within beak reach. Measured in the sim:
+# LOOK_DOWN stops it ~0.2 m from the ball, LOOK_CLOSER ~0.1 m. LOOK_CLOSER is about as low
+# as the head goes.
+LOOK_LEVEL = (1.0, 0.0, 0.05)  # straight ahead at camera height: the default head pose
+LOOK_DOWN = (0.3, 0.0, -0.12)
+LOOK_CLOSER = (0.1, 0.0, -0.12)
+SETTLE_SECONDS = 1.0  # standing still before sitting
+
 
 def search(ball: Ball | None, missed: int) -> str:
     """Turn in place until the ball is seen.
@@ -61,14 +71,15 @@ def search(ball: Ball | None, missed: int) -> str:
     return "SEARCH"
 
 
-def approach(ball: Ball | None, missed: int) -> str:
+def walk_to_ball(ball: Ball | None, missed: int, state: str, reached: str) -> str:
     """Walk towards the ball, keeping it in the middle of the frame."""
     if ball is None:
         # A couple missed frames may be common while the duck sways, so
         # we keep the APPROACH state for a few frames before going back to search
         if missed >= MAX_NO_BALL_FRAMES:
+            HAL.lookAt(*LOOK_LEVEL)  # search with the head level
             return "SEARCH"
-        return "APPROACH"
+        return state
 
     # delta_x is the ball's horizontal offset from the frame centre,
     # normalised by the half-width: -1 at the left edge, +1 at the right.
@@ -77,7 +88,7 @@ def approach(ball: Ball | None, missed: int) -> str:
 
     if ball_bottom_y >= REACHED_BOTTOM_Y:
         if abs(delta_x) <= REACHED_DELTA_X_RANGE:
-            return "DONE"
+            return reached
 
         # If ball is not horizontally centred: walking on would lose it out of the
         # bottom of the frame, so turn in place to face it first
@@ -86,18 +97,81 @@ def approach(ball: Ball | None, missed: int) -> str:
         # A ball on the left side (i.e. delta_x < 0) needs a left turn,
         # which is a positive w.
         HAL.setW(SEARCH_W if delta_x < 0 else -SEARCH_W)
-        return "APPROACH"
+        return state
 
     HAL.setV(APPROACH_V)
     HAL.setW(
         -APPROACH_P_GAIN * delta_x
     )  # w and delta_x have opposite signs; w<0 turns right, delta_x > 0 has the ball to the right
-    return "APPROACH"
+    return state
+
+
+def wait_for_head(ball: Ball | None, missed: int, state: str, next_state: str) -> str:
+    """Stand still while the head tilts, until the ball has risen off the bottom of the view."""
+    HAL.setV(0)
+    HAL.setW(0)
+    if ball is None:
+        return "SEARCH" if missed >= MAX_NO_BALL_FRAMES else state
+    return next_state if ball.cy + ball.r < REACHED_BOTTOM_Y else state
+
+
+def approach(ball: Ball | None, missed: int) -> str:
+    if (
+        new_state := walk_to_ball(ball, missed, "APPROACH", reached="LOOK_DOWN")
+    ) == "LOOK_DOWN":
+        HAL.lookAt(*LOOK_DOWN)
+    return new_state
+
+
+def look_down(ball: Ball | None, missed: int) -> str:
+    return wait_for_head(ball, missed, "LOOK_DOWN", next_state="CLOSE_IN")
+
+
+def close_in(ball: Ball | None, missed: int) -> str:
+    if (
+        new_state := walk_to_ball(ball, missed, "CLOSE_IN", reached="LOOK_CLOSER")
+    ) == "LOOK_CLOSER":
+        HAL.lookAt(*LOOK_CLOSER)
+    return new_state
+
+
+def look_closer(ball: Ball | None, missed: int) -> str:
+    return wait_for_head(ball, missed, "LOOK_CLOSER", next_state="LAST_STEP")
+
+
+def last_step(ball: Ball | None, missed: int) -> str:
+    return walk_to_ball(ball, missed, "LAST_STEP", reached="DONE")
+
+
+def show_camera() -> None:
+    frame = HAL.getImage()
+    GUI.showImage(vision.draw_target(frame, vision.detect_ball(frame)))
+
+
+def show_camera_for(seconds: float) -> None:
+    """Keep the camera window live for a while, e.g. while the duck settles or sits."""
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        show_camera()
+        Frequency.tick(LOOP_HZ)
+
+
+def sit() -> None:
+    """Sit down by the ball, still looking at it, and keep the camera live while it settles."""
+    # Stop and let the duck settle first: sitting while it still walks carries it onto the ball.
+    HAL.stop()
+    show_camera_for(SETTLE_SECONDS)
+    print("sit_toggle", "started" if HAL.doSkill("sit_toggle") else "refused")
+    show_camera_for(4.0)
 
 
 STATE_HANDLERS = {
     "SEARCH": search,
     "APPROACH": approach,
+    "LOOK_DOWN": look_down,
+    "CLOSE_IN": close_in,
+    "LOOK_CLOSER": look_closer,
+    "LAST_STEP": last_step,
 }
 
 
@@ -128,6 +202,8 @@ def main() -> None:
             state = new_state
 
             Frequency.tick(LOOP_HZ)
+        if state == "DONE":
+            sit()
     finally:
         HAL.stop()
 
