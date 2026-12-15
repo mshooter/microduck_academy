@@ -214,7 +214,7 @@ class DuckSim:
     def has_ball(self) -> bool:
         return self.policy.ball_qpos_adr is not None
 
-    def reset(self, seed: int | None = None) -> None:
+    def reset(self, ball_seed: int | None = None) -> None:
         with self.lock:
             self._end_any_skill()
             sim_setup.reset_pose(self.model, self.data, self.policy)
@@ -224,8 +224,8 @@ class DuckSim:
             self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
             # reset_pose also resets the ball's joint, so without a seed
             # the ball is back at its start spot, 0.3 m ahead
-            if seed is not None:
-                self._set_ball_position(*ball_placement(seed))
+            if ball_seed is not None:
+                self._set_ball_position(*ball_placement(ball_seed))
 
     def _set_ball_position(self, x: float, y: float) -> None:
         """Put the ball at rest on the floor at position (x, y), world frame."""
@@ -522,16 +522,21 @@ class DuckSim:
         }
 
     def _reset(self, params: Any) -> Params:
-        p = _params(params, {"seed"})
-        seed = p.get("seed")
-        if seed is not None:
-            if not isinstance(seed, int) or seed < 0 or isinstance(seed, bool):
+        p = _params(params, {"ball_seed"})
+        ball_seed = p.get("ball_seed")
+        if ball_seed is not None:
+            if (
+                not isinstance(ball_seed, int)
+                or ball_seed < 0
+                or isinstance(ball_seed, bool)
+            ):
                 raise RpcError(
-                    INVALID_PARAMS, f"seed must be a non-negative integer, got {seed!r}"
+                    INVALID_PARAMS,
+                    f"ball_seed must be a non-negative integer, got {ball_seed!r}",
                 )
             if not self.has_ball:
                 return {"accepted": False, "reason": "no ball in this scene"}
-        self.reset(seed)
+        self.reset(ball_seed)
         return {"accepted": True}
 
     def _spawn_ball(self, params: Any) -> Params:

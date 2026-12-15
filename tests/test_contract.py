@@ -317,7 +317,9 @@ def test_spawn_ball_at_position(duck, server):
     assert z == pytest.approx(BALL_RADIUS, abs=1e-3)
 
 
-@pytest.mark.parametrize("params", [{}, {"seed": None}], ids=["no-seed", "null-seed"])
+@pytest.mark.parametrize(
+    "params", [{}, {"ball_seed": None}], ids=["no-seed", "null-seed"]
+)
 def test_reset_without_seed_returns_ball_to_start(duck, server, params):
     # Move the ball away first: the fixture already reset it, so without this the test
     # would pass even if sim.reset never touched the ball.
@@ -331,7 +333,7 @@ def test_reset_without_seed_returns_ball_to_start(duck, server, params):
 
 @pytest.mark.parametrize("seed", [0, 7])
 def test_reset_with_seed_uses_ball_placement(duck, server, seed):
-    reply = duck.call("sim.reset", {"seed": seed})
+    reply = duck.call("sim.reset", {"ball_seed": seed})
 
     assert reply["accepted"] is True
     assert ball_xy(server.sim) == pytest.approx(ball_placement(seed), abs=1e-3)
@@ -346,7 +348,7 @@ def test_reset_rejects_bad_seed(duck, server, bad_seed):
     duck.call("sim.spawnBall", {"x": 1.0, "y": 0.4})
 
     with pytest.raises(RuntimeError, match="-32602"):
-        duck.call("sim.reset", {"seed": bad_seed})
+        duck.call("sim.reset", {"ball_seed": bad_seed})
 
     # A rejected request changes nothing.
     assert ball_xy(server.sim) == pytest.approx((1.0, 0.4), abs=1e-3)
@@ -363,7 +365,7 @@ def test_reset_with_seed_refused_without_ball(
     # What PolicyInference sets when the scene has no ball, so the real has_ball runs
     monkeypatch.setattr(server.sim.policy, "ball_qpos_adr", None)
 
-    reply = duck.call("sim.reset", {"seed": 7})
+    reply = duck.call("sim.reset", {"ball_seed": 7})
 
     assert reply == {"accepted": False, "reason": "no ball in this scene"}
     # A refused reset leaves the duck alone: the sim clock is not set back to 0 (every
