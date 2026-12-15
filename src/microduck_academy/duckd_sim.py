@@ -59,6 +59,7 @@ import logging
 import math
 import os
 import queue
+import random
 import sys
 import threading
 import time
@@ -86,6 +87,11 @@ HEAD_EXPIRY = 0.5  # s of sim time without a robot.head before the head goes bac
 HEAD_FIELDS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
 HEAD_LIMIT = 1.4  # rad, PolicyInference.head_max for the new-command policies
 BALL_RADIUS = 0.035  # m, from assets/microduck/ball.xml
+# Where a seeded sim.reset may put the ball, m, world frame (docs/api.md, sim.reset). After a reset
+# the duck stands at the origin facing +x, so x is ahead and +y is to its left. Changing this area
+# moves the spot of every seed.
+BALL_X = (0.5, 1.5)
+BALL_Y = (-0.5, 0.5)
 CAMERA_ABOVE_TRUNK = (
     0.05  # m, rough camera height above the trunk origin, for robot.look
 )
@@ -117,6 +123,16 @@ def _params(params: Any, allowed: set[str]) -> Params:
 
 def _clip(v: float, limit: float) -> float:
     return max(-limit, min(limit, v))
+
+
+def ball_placement(seed: int) -> tuple[float, float]:
+    """A random but repeatable ball placement: the same seed always gives the same (x, y)."""
+    # A private generator, so nothing else drawing random numbers can move a seed's spot.
+    # Built on rng.random() alone: Python guarantees its sequence per seed across versions.
+    rng = random.Random(seed)
+    x = BALL_X[0] + (BALL_X[1] - BALL_X[0]) * rng.random()
+    y = BALL_Y[0] + (BALL_Y[1] - BALL_Y[0]) * rng.random()
+    return x, y
 
 
 class Deadman:
@@ -194,7 +210,11 @@ class DuckSim:
         self.reset()
 
     # -- simulation -----------------------------------------------------------
-    def reset(self) -> None:
+    @property
+    def has_ball(self) -> bool:
+        return self.policy.ball_qpos_adr is not None
+
+    def reset(self, ball_seed: int | None = None) -> None:
         with self.lock:
             self._end_any_skill()
             sim_setup.reset_pose(self.model, self.data, self.policy)
@@ -202,6 +222,25 @@ class DuckSim:
             self._set_head([0.0] * len(HEAD_FIELDS))
             self.deadman = Deadman()
             self.head_deadman = Deadman(HEAD_EXPIRY, len(HEAD_FIELDS))
+            # reset_pose also resets the ball's joint, so without a seed
+            # the ball is back at its start spot, 0.3 m ahead
+            if ball_seed is not None:
+                self._set_ball_position(*ball_placement(ball_seed))
+
+    def _set_ball_position(self, x: float, y: float) -> None:
+        """Put the ball at rest on the floor at position (x, y), world frame."""
+        if not self.has_ball:
+            raise RuntimeError("this scene has no ball (no `ball_free` joint)")
+        with self.lock:
+            adr, vadr = self.policy.ball_qpos_adr, self.policy.ball_qvel_adr
+            self.data.qpos[adr : adr + 3] = [
+                x,
+                y,
+                BALL_RADIUS,
+            ]  # resting on the floor
+            self.data.qpos[adr + 3 : adr + 7] = [1, 0, 0, 0]
+            self.data.qvel[vadr : vadr + 6] = 0.0
+            mujoco.mj_forward(self.model, self.data)
 
     def tick(self) -> None:
         """One 50 Hz step: deadman, policy, physics."""
@@ -483,25 +522,28 @@ class DuckSim:
         }
 
     def _reset(self, params: Any) -> Params:
-        _params(params, set())
-        self.reset()
+        p = _params(params, {"ball_seed"})
+        ball_seed = p.get("ball_seed")
+        if ball_seed is not None:
+            if (
+                not isinstance(ball_seed, int)
+                or ball_seed < 0
+                or isinstance(ball_seed, bool)
+            ):
+                raise RpcError(
+                    INVALID_PARAMS,
+                    f"ball_seed must be a non-negative integer, got {ball_seed!r}",
+                )
+            if not self.has_ball:
+                return {"accepted": False, "reason": "no ball in this scene"}
+        self.reset(ball_seed)
         return {"accepted": True}
 
     def _spawn_ball(self, params: Any) -> Params:
         p = _params(params, {"x", "y"})
-        if self.policy.ball_qpos_adr is None:
+        if not self.has_ball:
             return {"accepted": False, "reason": "no ball in this scene"}
-        bx, by = float(p.get("x", 0.3)), float(p.get("y", 0.0))
-        with self.lock:
-            adr, vadr = self.policy.ball_qpos_adr, self.policy.ball_qvel_adr
-            self.data.qpos[adr : adr + 3] = [
-                bx,
-                by,
-                BALL_RADIUS,
-            ]  # resting on the floor
-            self.data.qpos[adr + 3 : adr + 7] = [1, 0, 0, 0]
-            self.data.qvel[vadr : vadr + 6] = 0.0
-            mujoco.mj_forward(self.model, self.data)
+        self._set_ball_position(float(p.get("x", 0.3)), float(p.get("y", 0.0)))
         return {"accepted": True}
 
     METHODS: dict[str, Callable[["DuckSim", Any], Any]] = {
