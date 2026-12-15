@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from microduck_academy import duckd_sim
+from microduck_academy.duckd_sim import BALL_RADIUS, ball_placement
 from microduck_academy.hal_interfaces.client import DuckClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,13 @@ def duck(server):
     d.call("hello", {"api_version": 16})
     yield d
     d.close()  # so the server stops streaming to a dead socket
+
+
+def ball_xy(sim):
+    """The ball's (x, y), world frame, read under the sim lock so x and y come from the same step."""
+    with sim.lock:
+        adr = sim.policy.ball_qpos_adr
+        return tuple(sim.data.qpos[adr : adr + 2])
 
 
 # -- wire shapes ------------------------------------------------------------------
@@ -295,3 +303,73 @@ def test_look_at_the_floor_turns_the_camera_down(duck, server, wait_sim_seconds)
     assert (
         z_down < z_level - 0.1
     ), f"look z went {z_level:.2f} -> {z_down:.2f}, expected more negative"
+
+
+def test_spawn_ball_at_position(duck, server):
+    reply = duck.call("sim.spawnBall", {"x": 0.8, "y": -0.2})
+    assert reply["accepted"] is True
+
+    adr = server.sim.policy.ball_qpos_adr
+    with server.sim.lock:
+        x, y, z = server.sim.data.qpos[adr : adr + 3].copy()
+
+    assert (x, y) == pytest.approx((0.8, -0.2), abs=1e-3)
+    assert z == pytest.approx(BALL_RADIUS, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "params", [{}, {"ball_seed": None}], ids=["no-seed", "null-seed"]
+)
+def test_reset_without_seed_returns_ball_to_start(duck, server, params):
+    # Move the ball away first: the fixture already reset it, so without this the test
+    # would pass even if sim.reset never touched the ball.
+    duck.call("sim.spawnBall", {"x": 1.0, "y": 0.4})
+
+    reply = duck.call("sim.reset", params)
+
+    assert reply["accepted"] is True
+    assert ball_xy(server.sim) == pytest.approx((0.3, 0.0), abs=1e-3)
+
+
+@pytest.mark.parametrize("seed", [0, 7])
+def test_reset_with_seed_uses_ball_placement(duck, server, seed):
+    reply = duck.call("sim.reset", {"ball_seed": seed})
+
+    assert reply["accepted"] is True
+    assert ball_xy(server.sim) == pytest.approx(ball_placement(seed), abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "bad_seed",
+    ["42", True, 1.5, -1],
+    ids=["string", "bool", "float", "negative"],
+)
+def test_reset_rejects_bad_seed(duck, server, bad_seed):
+    duck.call("sim.spawnBall", {"x": 1.0, "y": 0.4})
+
+    with pytest.raises(RuntimeError, match="-32602"):
+        duck.call("sim.reset", {"ball_seed": bad_seed})
+
+    # A rejected request changes nothing.
+    assert ball_xy(server.sim) == pytest.approx((1.0, 0.4), abs=1e-3)
+
+
+def test_reset_with_seed_refused_without_ball(
+    duck, server, wait_sim_seconds, monkeypatch
+):
+    duck.notify("robot.move", {"vx": 0.3})
+    duck.call("robot.subscribe", {"hz": 20})
+    # Let the clock run, so a reset to 0 shows
+    before = wait_sim_seconds(duck, 0.5)["t"]
+
+    # What PolicyInference sets when the scene has no ball, so the real has_ball runs
+    monkeypatch.setattr(server.sim.policy, "ball_qpos_adr", None)
+
+    reply = duck.call("sim.reset", {"ball_seed": 7})
+
+    assert reply == {"accepted": False, "reason": "no ball in this scene"}
+    # A refused reset leaves the duck alone: the sim clock is not set back to 0 (every
+    # reset goes through mj_resetData), and the last robot.move is not forgotten.
+    with server.sim.lock:
+        assert server.sim.data.time > before - 0.01
+    assert server.sim.deadman.requested == [0.3, 0.0, 0.0]
