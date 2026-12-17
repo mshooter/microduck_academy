@@ -8,11 +8,13 @@ lower and walks on, so it stops right by the ball. Then it sits, looking at it.
 Start duckd_sim.py first:
     uv run python -m microduck_academy.duckd_sim --viewer
 
-Then in a separate terminal, run this script. `--ball-seed` resets the sim first and puts
-the ball in a random spot in front of the duck that is the same for every run with that seed:
-    uv run python exercises/fetch_ball/solution/fetch.py --ball-seed 8
+Then in a separate terminal, run this script:
+    uv run python exercises/fetch_ball/solution/fetch.py
 
-Without --ball-seed the duck and ball stay at the default reset position.
+Each run resets the sim first, which places the duck at the start position and the ball at a
+random spot in front of it. The ball placement is the same for every run with the same seed.
+The seed is 42 by default. To pass a different seed:
+    uv run python exercises/fetch_ball/solution/fetch.py --ball-seed 888
 """
 
 import argparse
@@ -186,15 +188,14 @@ def main() -> None:
     ap.add_argument(
         "--ball-seed",
         type=int,
-        help="To place the ball in a seeded random location after resetting the sim",
+        default=42,
+        help="Seed for the ball's random placement after the sim reset (default: %(default)s)",
     )
-
     args = ap.parse_args()
 
-    if args.ball_seed is not None:
-        reply = HAL.duck.call("sim.reset", {"ball_seed": args.ball_seed})
-        if not reply.get("accepted"):
-            sys.exit(f"sim.reset refused: {reply.get('reason')}")
+    reply = HAL.duck.call("sim.reset", {"ball_seed": args.ball_seed})
+    if not reply.get("accepted"):
+        sys.exit(f"sim.reset refused: {reply.get('reason')}")
 
     state = "SEARCH"
     frames_no_ball = 0  # frames in a row without the ball
