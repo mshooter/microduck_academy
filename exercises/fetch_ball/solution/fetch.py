@@ -5,11 +5,17 @@ The duck turns until it sees the ball, then walks towards it, steering to keep i
 the middle of the frame. Each time the ball reaches the bottom of the frame it looks
 lower and walks on, so it stops right by the ball. Then it sits, looking at it.
 
-Start duckd_sim.py first, put the ball somewhere with a seed, then run this:
-    uv run python -c "from microduck_academy.hal_interfaces.client import DuckClient; print(DuckClient().call('sim.reset', {'ball_seed': 8}))"
-    uv run python exercises/fetch_ball/solution/fetch.py
+Start duckd_sim.py first:
+    uv run python -m microduck_academy.duckd_sim --viewer
+
+Then in a separate terminal, run this script. `--ball-seed` resets the sim first and puts
+the ball in a random spot in front of the duck that is the same for every run with that seed:
+    uv run python exercises/fetch_ball/solution/fetch.py --ball-seed 8
+
+Without --ball-seed the duck and ball stay at the default reset position.
 """
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -176,6 +182,20 @@ STATE_HANDLERS = {
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument(
+        "--ball-seed",
+        type=int,
+        help="To place the ball in a seeded random location after resetting the sim",
+    )
+
+    args = ap.parse_args()
+
+    if args.ball_seed is not None:
+        reply = HAL.duck.call("sim.reset", {"ball_seed": args.ball_seed})
+        if not reply.get("accepted"):
+            sys.exit(f"sim.reset refused: {reply.get('reason')}")
+
     state = "SEARCH"
     frames_no_ball = 0  # frames in a row without the ball
     print("state:", state)
