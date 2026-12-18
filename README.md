@@ -2,10 +2,15 @@
 
 [![CI](https://github.com/mshooter/microduck_academy/actions/workflows/ci.yml/badge.svg)](https://github.com/mshooter/microduck_academy/actions/workflows/ci.yml)
 
-A MuJoCo simulation server for Pollen Robotics' [Microduck](https://github.com/pollen-robotics/microduck),
-under construction. When done it will run the duck's shipped policies and speak the robot's own
-intent API (`robot.move`, `robot.do`, `robot.look`, `robot.state`), so a client written
-against it should later work on a real duck unchanged.
+A MuJoCo simulation server for Pollen Robotics' [Microduck](https://github.com/pollen-robotics/microduck).
+It runs the duck's shipped policies and speaks the robot's own intent API (`robot.move`,
+`robot.do`, `robot.look`, `robot.state`), so a client written against it should later work on
+a real duck unchanged.
+
+![The duck driven with robot.move, then the fetch solution finding the ball for three seeds and sitting by it](docs/demo.gif)
+
+The duck driven with `robot.move`, then the fetch solution: it searches for the ball, walks up
+to it and sits by it, for three ball seeds. Top left of each run is the duck's own camera.
 
 First stage of a [JdeRobot Robotics Academy](https://jderobot.github.io/RoboticsAcademy/)
 exercise, see [RoboticsInfrastructure#807](https://github.com/JdeRobot/RoboticsInfrastructure/issues/807).
@@ -18,7 +23,8 @@ Stage 1 is this standalone MuJoCo demo; stage 2 is Gazebo; stage 3 is Academy in
 * [x] Headless smoke test: stand, walk, save one head-camera frame
 * [x] `docs/api.md`: the message contract
 * [x] `duckd_sim.py`: the server (Unix socket, one JSON-RPC object per line)
-* [ ] Install check on a second machine
+* [x] Fetch-the-ball exercise: student template (`HAL.py`, `GUI.py`) and a solution
+* [x] Install check on a second machine
 
 ## Install
 
@@ -51,6 +57,17 @@ To see the duck's head camera in an OpenCV window, run the camera example agains
 uv run python examples/camera_view.py                    # terminal 2: walk 5 s showing the camera, print the frame rate
 ```
 
+## Run the fetch exercise solution
+
+```bash
+uv run python -m microduck_academy.duckd_sim --viewer   # terminal 1 (on macOS: mjpython)
+uv run python exercises/fetch_ball/solution/fetch.py     # terminal 2: ball seed 42
+uv run python exercises/fetch_ball/solution/fetch.py --ball-seed 7
+```
+
+Each run resets the sim and places the ball at a random spot ahead of the duck; the same seed
+gives the same spot. The duck's camera, with the detected ball, shows in an OpenCV window.
+
 Versions are pinned to Pollen's training repo (MuJoCo 3.10.0, onnxruntime 1.24.4,
 numpy 2.4.1). On macOS, MuJoCo's viewer window needs `mjpython` instead of `python`;
 headless use is unaffected.
@@ -71,10 +88,16 @@ then `duckd_sim.py`. Each file starts with a docstring saying what it is for.
 | `src/microduck_academy/hal_interfaces/client.py` | The connection to the server, standard library only. What the `hal_interfaces` classes sit on |
 | `examples/demo.py` | Walks the duck for a few seconds through `MotorsDuck` and `OdometryDuck` |
 | `examples/camera_view.py` | Shows the head camera in an OpenCV window through `GUI.showImage`, and prints the frame rate |
+| `exercises/fetch_ball/python_template/` | What a student gets: `HAL.py` (the robot API), `GUI.py` (show an image) and `Frequency.py` (loop rate) |
+| `exercises/fetch_ball/solution/` | A solution: `vision.py` finds the ball in the camera frame, `fetch.py` is the state machine that walks to it |
 | `assets/microduck/`, `assets/policies/` | The robot model and the nine ONNX policies, copied unmodified from Pollen (see `NOTICE`) |
 | `tests/test_assets.py` | The vendored files are complete and have the shapes the code relies on |
 | `tests/test_smoke.py` | The policies walk in our loop and the camera renders |
 | `tests/test_contract.py` | The server, the client and the demo agree with `docs/api.md`, over a real socket |
+| `tests/test_client.py` | `DuckClient`'s connection handling |
+| `tests/test_ball_placement.py` | The seeded ball spot used by `sim.reset` |
+| `tests/test_hal.py`, `tests/test_GUI.py` | The exercise's `HAL.py` and `GUI.py`, called the way student code would |
+| `tests/test_vision.py` | The solution's ball detection |
 
 ## Troubleshooting
 
